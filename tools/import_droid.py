@@ -1,6 +1,6 @@
 """Convert fixed BOF/EOF DROID signatures with byte wildcards to Rainy TSV; no network access.
 Usage: python tools/import_droid.py DROID_SignatureFile.xml output.tsv
-Complex, variable-offset and container signatures are skipped.
+Complex and container signatures are skipped; bounded offset ranges are supported.
 Review upstream license and retain source provenance before distribution.
 """
 import argparse
@@ -30,8 +30,6 @@ def convert(root):
             if len(subs) != 1:
                 break
             sub = subs[0]
-            if sub.get("SubSeqMinOffset", "0") != sub.get("SubSeqMaxOffset", "0"):
-                break
             if any(local(x) not in ("Sequence", "DefaultShift", "Shift") for x in sub):
                 break
             vals = children(sub, "Sequence")
@@ -42,11 +40,14 @@ def convert(root):
                 break
             try:
                 offset = int(sub.get("SubSeqMinOffset", "0"))
+                maximum = int(sub.get("SubSeqMaxOffset", "0"))
             except ValueError:
                 break
-            if offset < 0 or offset + len(h)//2 > 65536:
+            if offset < 0 or maximum < offset or maximum-offset > 256 or maximum + len(h)//2 > 65536:
                 break
-            position = f"EOF:{offset}" if seq.get("Reference") == "EOFoffset" else str(offset)
+            position = str(offset) if offset == maximum else f"{offset}..{maximum}"
+            if seq.get("Reference") == "EOFoffset":
+                position = "EOF:" + position
             rules.append((position, h))
         if rules and len(rules) == len(seqs):
             signatures[sig.get("ID")] = rules
