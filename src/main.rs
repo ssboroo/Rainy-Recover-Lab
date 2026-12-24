@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod jpeg_carve;
+
+#[cfg(test)]
 mod png_carve;
 
 #[cfg(test)]
