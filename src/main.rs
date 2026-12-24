@@ -1,41 +1,4 @@
-#[cfg(test)]
-mod ext4;
-
-#[cfg(test)]
-mod ntfs;
-
-#[cfg(test)]
-mod exfat;
-
-#[cfg(test)]
-mod fat32;
-
-#[cfg(test)]
-mod sqlite_repair;
-
-#[cfg(test)]
-mod pdf_repair;
-
-#[cfg(test)]
-mod video_repair;
-
-#[cfg(test)]
-mod office_repair;
-
-#[cfg(test)]
-mod zip_repair;
-
-#[cfg(test)]
-mod png_repair;
-
-#[cfg(test)]
-mod recovery;
-
-#[cfg(test)]
-mod catalog;
-
-#[cfg(test)]
-mod preview;
+mod commands;
 
 mod zip_carve;
 
@@ -138,14 +101,21 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
 }
 
 fn main() -> io::Result<()> {
-    let mut args = env::args_os().skip(1);
-    let path = args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "usage: rainy-recover IMAGE"))?;
-    if args.next().is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one image path")); }
-    let p = Path::new(&path);
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if matches!(args.as_slice(), [arg] if arg == "--help") {
+        println!("{}", commands::HELP);
+        return Ok(());
+    }
+    let (path, options) = args.split_last().ok_or_else(commands::usage)?;
+    let command = commands::parse(options)?;
+    let p = Path::new(path);
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
     let f = File::open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
     let size = f.metadata()?.len();
+    if let Some(action) = command {
+        return commands::run(action, f, size, &mut io::stdout().lock());
+    }
     let mut verifier = BufReader::new(File::open(p)?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
     let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));
