@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod png_carve;
+
+#[cfg(test)]
 mod validate;
 
 use std::{env, fs::File, io::{self, Read, Write}, path::Path};
