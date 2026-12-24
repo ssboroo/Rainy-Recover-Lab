@@ -1,4 +1,4 @@
-//! A candidate is checked in memory, then published on a different physical disk.
+//! A candidate is checked with bounded buffers, then published on a different physical disk.
 use std::{fs::File, io::{self, Write}};
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]
@@ -6,19 +6,40 @@ pub fn run(_: File, _: &str, _: u64, _: &str, _: &mut impl Write) -> io::Result<
     Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
 }
 
-#[cfg(any(test, all(windows, target_pointer_width = "64")))]
-fn candidate(source: &mut (impl io::Read + io::Seek), kind: &str, offset: u64) -> io::Result<Vec<u8>> {
-    use std::io::{Cursor, Read, SeekFrom};
-    source.seek(SeekFrom::Start(offset))?;
-    let mut data = Vec::new();
-    source.take(super::VERIFY_LIMIT).read_to_end(&mut data)?;
-    let size = data.len() as u64;
-    let (status, length) = super::inspect_candidate(&mut Cursor::new(&data), size, 0, kind)?;
-    if status != "extent-checked" || length == 0 || length > size {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "candidate boundary not verified"));
+const EXPLICIT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+pub fn candidate(source: &mut (impl io::Read + io::Seek), kind: &str, offset: u64) -> io::Result<u64> {
+    let size = source.seek(io::SeekFrom::End(0))?;
+    let mut reader = io::BufReader::with_capacity(65536, source);
+    let (status, length) = super::inspect_with_budget(&mut reader, size, offset, kind, EXPLICIT_LIMIT)?;
+    if status != "extent-checked" || length == 0 || length > EXPLICIT_LIMIT {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "boundary unverified or over 4 GiB"));
     }
-    data.truncate(length as usize);
-    Ok(data)
+    Ok(length)
+}
+
+#[cfg(any(test, all(windows, target_pointer_width = "64")))]
+fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
+           target: &mut (impl io::Read + io::Seek), length: u64) -> io::Result<()> {
+    use io::SeekFrom;
+    if target.seek(SeekFrom::End(0))? != length {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "output size mismatch"));
+    }
+    target.seek(SeekFrom::Start(0))?;
+    source.seek(SeekFrom::Start(offset))?;
+    let mut a = vec![0; 65536];
+    let mut b = vec![0; 65536];
+    let mut remaining = length;
+    while remaining > 0 {
+        let n = remaining.min(a.len() as u64) as usize;
+        source.read_exact(&mut a[..n])?;
+        target.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "output byte mismatch"));
+        }
+        remaining -= n as u64;
+    }
+    Ok(())
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
@@ -28,7 +49,7 @@ pub use win::run;
 mod win {
     use super::*;
     use std::{
-        ffi::c_void, fs::OpenOptions, io::{Read, Seek, SeekFrom},
+        ffi::c_void, fs::OpenOptions,
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle}, ptr,
     };
 
@@ -88,7 +109,7 @@ mod win {
         Ok(id)
     }
 
-    fn publish(path: &str, data: &[u8]) -> io::Result<()> {
+    fn publish(path: &str, source: &mut (impl io::Read + io::Seek), offset: u64, length: u64, kind: &str) -> io::Result<()> {
         if std::path::Path::new(path).try_exists()? {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists,"destination exists"));
         }
@@ -96,13 +117,12 @@ mod win {
         // follows an existing leaf. Failures leave only a .partial file.
         let mut target = OpenOptions::new().access_mode(0xc0010000).share_mode(0)
             .create_new(true).write(true).open(format!("{path}.partial"))?;
-        target.write_all(data)?;
+        let size = source.seek(io::SeekFrom::End(0))?;
+        rainy_recover::recovery::copy_extent(source, &mut target, size, offset, length)?;
         target.sync_all()?;
-        target.seek(SeekFrom::Start(0))?;
-        let mut check = [0u8;65536];
-        for chunk in data.chunks(check.len()) {
-            target.read_exact(&mut check[..chunk.len()])?;
-            if &check[..chunk.len()] != chunk { return Err(io::Error::other("read-back mismatch")); }
+        compare(source, offset, &mut target, length)?;
+        if candidate(&mut target, kind, 0)? != length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "output boundary changed"));
         }
         // FILE_RENAME_INFO x64: flags=0 (never replace), root=NULL, byte
         // length at offset 16 and UTF-16 filename at offset 20.
@@ -127,14 +147,14 @@ mod win {
         let src = volume(&source,false)?;
         let dst = volume(&root,true)?;
         if src.eq_ignore_ascii_case(&dst) { return Err(denied()); }
-        let data = candidate(&mut source,kind,offset)?;
+        let length = candidate(&mut source,kind,offset)?;
         let src_id = disk(&src)?;
         let dst_id = disk(&dst)?;
         if src_id == dst_id { return Err(denied()); }
         let name = format!("Rainy-{offset:016X}.{}", kind.to_ascii_lowercase());
         let path = format!(r"{dst}\{name}");
-        publish(&path,&data)?;
-        writeln!(out, "exported-candidate\t{path}\t{}\tdisk={dst_id}",data.len())
+        publish(&path,&mut source,offset,length,kind)?;
+        writeln!(out, "exported-candidate\t{path}\t{}\tdisk={dst_id}",length)
     }
 
     #[test]
@@ -160,12 +180,17 @@ mod win {
     fn publish_verifies_and_never_replaces() {
         let path = std::env::temp_dir().join(format!("rainy-publish-{}.bin",std::process::id()));
         let p = path.to_str().unwrap();
-        publish(p,b"first").unwrap();
-        assert!(publish(p,b"second").is_err());
-        assert_eq!(std::fs::read(&path).unwrap(),b"first");
+        let mut source = io::Cursor::new(super::JPEG);
+        let n = candidate(&mut source, "JPEG", 0).unwrap();
+        publish(p, &mut source, 0, n, "JPEG").unwrap();
+        assert!(publish(p, &mut source, 0, n, "JPEG").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),super::JPEG);
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[cfg(test)]
+const JPEG: &[u8] = &[255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217];
 
 #[cfg(test)]
 mod tests {
@@ -173,11 +198,45 @@ mod tests {
     use std::io::Cursor;
     #[test]
     fn export_excludes_surrounding_bytes() {
-        let jpg = [255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217];
-        let mut image = Cursor::new([&b"pre"[..],&jpg,b"tail"].concat());
-        assert_eq!(candidate(&mut image,"JPEG",3).unwrap(),jpg);
+        let jpg = JPEG;
+        let mut image = Cursor::new([&b"pre"[..],jpg,b"tail"].concat());
+        assert_eq!(candidate(&mut image,"JPEG",3).unwrap(),jpg.len() as u64);
         assert!(candidate(&mut image,"JPEG",0).is_err());
         assert!(candidate(&mut image,"JPEG",u64::MAX).is_err());
         assert!(candidate(&mut Cursor::new(&jpg[..26]),"JPEG",0).is_err());
+    }
+
+    #[test]
+    fn explicit_verification_crosses_scan_limit() {
+        // Structural fixture, no claim of pixel decodability.
+        let mut bytes = b"prefix".to_vec();
+        bytes.extend_from_slice(&JPEG[..JPEG.len()-2]);
+        bytes.resize(17*1024*1024, 42);
+        bytes.extend_from_slice(&[255,217]);
+        let length = bytes.len() as u64 - 6;
+        bytes.extend_from_slice(b"tail");
+        let mut image = Cursor::new(bytes);
+        let size = image.get_ref().len() as u64;
+        assert_eq!(super::super::inspect_candidate(&mut image,size,6,"JPEG").unwrap().1,0);
+        assert_eq!(candidate(&mut image,"JPEG",6).unwrap(),length);
+        let mut output = Cursor::new(Vec::new());
+        rainy_recover::recovery::copy_extent(&mut image,&mut output,size,6,length).unwrap();
+        compare(&mut image,6,&mut output,length).unwrap();
+        output.get_mut()[65536] ^= 1;
+        assert!(compare(&mut image,6,&mut output,length).is_err());
+    }
+
+    #[test]
+    fn compare_rejects_short_source_and_extra_output() {
+        let mut source = Cursor::new(b"abc");
+        let mut output = Cursor::new(b"abcd");
+        assert!(compare(&mut source,0,&mut output,3).is_err());
+        assert!(compare(&mut source,0,&mut output,4).is_err());
+    }
+
+    #[test]
+    fn explicit_budget_is_not_the_automatic_budget() {
+        assert_eq!(EXPLICIT_LIMIT, 4_294_967_296);
+        assert_eq!(super::super::VERIFY_LIMIT,16_777_216);
     }
 }

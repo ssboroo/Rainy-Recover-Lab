@@ -252,11 +252,15 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
 // Bound per-candidate work; larger candidates remain unverified.
 const VERIFY_LIMIT: u64 = 16 * 1024 * 1024;
 fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &str) -> io::Result<(&'static str, u64)> {
+    inspect_with_budget(r, size, offset, kind, VERIFY_LIMIT)
+}
+
+fn inspect_with_budget(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &str, budget: u64) -> io::Result<(&'static str, u64)> {
     let remaining = size.checked_sub(offset).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,"offset outside image"))?;
     r.seek(SeekFrom::Start(offset))?;
     let header = validate::inspect(&mut *r, kind)?;
     if matches!(header, validate::Evidence::Invalid | validate::Evidence::Truncated) { return Ok((header.label(),0)); }
-    let limit = remaining.min(VERIFY_LIMIT);
+    let limit = remaining.min(budget);
     r.seek(SeekFrom::Start(offset))?;
     let result = match kind {
         "PNG" => png_carve::extent(&mut *r,limit),
@@ -575,7 +579,14 @@ fn main() -> io::Result<()> {
     let action = commands::parse(options)?;
     let p = Path::new(path);
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
-    let f = File::open(p)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    if matches!(&action, Some(commands::Action::Export(..))) {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // deny concurrent write/delete during verification and copy
+    }
+    let f = options.open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
     let size = f.metadata()?.len();
     if let Some(action) = action {

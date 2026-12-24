@@ -13,7 +13,7 @@ pub const HELP: &str = "rainy-recover IMAGE
   --identify CATALOG FILE
   --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
   --identify-hybrid CATALOG ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
-Offsets and lengths are decimal bytes. Verify reads to a sink without exporting.";
+Scan budget: 16 MiB per hit. Explicit verify/export: 4 GiB per candidate.\nOffsets and lengths are decimal bytes. Verify reads to a sink without exporting.";
 
 pub fn usage() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, HELP)
@@ -81,10 +81,7 @@ pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) 
         Action::Deleted(ext) => super::fat_index::list(&mut file, size, ext, out),
         Action::Export(kind, offset, drive) => super::export::run(file, kind, offset, drive, out),
         Action::Verify(kind, offset) => {
-            let (status, length) = super::inspect_candidate(&mut file, size, offset, kind)?;
-            if status != "extent-checked" {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, status));
-            }
+            let length = super::export::candidate(&mut file, kind, offset)?;
             let invalid = |e: catalog::Error| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"));
             let mut list = catalog::Catalog::new(size, 1);
             list.found(offset, kind).map_err(invalid)?;
