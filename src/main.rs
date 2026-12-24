@@ -483,12 +483,18 @@ fn image_info(path:&Path,offset:u64,length:u64)->io::Result<()> {
     if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
     let mut file=File::open(path)?;
     let size=file.metadata()?.len();
-    let p=preview::read_range(&mut file,size,offset,length,33)?;
+    let p=preview::read_range(&mut file,size,offset,length,65536)?;
     let b=&p.bytes;
     let info=if b.len()>=33 && b.starts_with(b"\x89PNG\r\n\x1a\n") && b[8..12]==[0,0,0,13] && &b[12..16]==b"IHDR" {
         Some(("PNG",u32::from_be_bytes(b[16..20].try_into().unwrap()),u32::from_be_bytes(b[20..24].try_into().unwrap())))
     } else if b.len()>=13 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
         Some(("GIF",u16::from_le_bytes([b[6],b[7]]) as u32,u16::from_le_bytes([b[8],b[9]]) as u32))
+    } else if b.len()>=26 && b.starts_with(b"BM") && u32::from_le_bytes(b[14..18].try_into().unwrap())>=40 {
+        let w=i32::from_le_bytes(b[18..22].try_into().unwrap());
+        let h=i32::from_le_bytes(b[22..26].try_into().unwrap());
+        if w>0 && h!=i32::MIN {Some(("BMP",w as u32,h.unsigned_abs()))} else {None}
+    } else if b.len()>=30 && b.starts_with(b"RIFF") && &b[8..16]==b"WEBPVP8X" && u32::from_le_bytes(b[16..20].try_into().unwrap())==10 {
+        Some(("WEBP",1+u32::from_le_bytes([b[24],b[25],b[26],0]),1+u32::from_le_bytes([b[27],b[28],b[29],0])))
     } else {None};
     match info {
         Some((kind,w,h)) if w>0 && h>0 => println!("format={} width={} height={} assessment=header-only",kind,w,h),
