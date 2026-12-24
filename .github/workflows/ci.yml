@@ -17,3 +17,24 @@ jobs:
         run: python -m unittest discover -s tools -p "test_*.py" -v
       - name: Check Python build tooling syntax
         run: python -m compileall -q tools
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish Windows desktop and exercise GUI against Rust
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          dotnet publish desktop/RainyRecoverLab.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item target/release/rainy-recover.exe portable/
+          $proc = Start-Process -FilePath ./portable/RainyRecoverLab.exe -ArgumentList '--smoke' -PassThru -RedirectStandardError smoke.log
+          if (!$proc.WaitForExit(60000)) { $proc.Kill(); throw 'Desktop smoke timeout' }
+          Get-Content smoke.log
+          if ($proc.ExitCode -ne 0) { throw 'Desktop smoke failed' }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: Rainy-Recover-Lab-Windows-x64
+          path: portable/*.exe
+          if-no-files-found: error
