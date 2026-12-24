@@ -32,9 +32,29 @@ const SIGS: &[(&str, &[u8])] = &[
     ("FLAC", b"fLaC"),
     ("OGG", b"OggS"),
     ("GZIP", b"\x1f\x8b\x08"),
+    ("ELF", b"\x7fELF"),
+    ("SQLITE", b"SQLite format 3\x00"),
+    ("OLE", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ("PSD", b"8BPS"),
+    ("EXR", b"\x76\x2f\x31\x01"),
+    ("DJVU", b"AT&TFORM"),
+    ("XZ", b"\xfd7zXZ\x00"),
+    ("ZSTD", b"\x28\xb5\x2f\xfd"),
+    ("BZIP2", b"BZh"),
+    ("EBML", b"\x1a\x45\xdf\xa3"),
+    ("FLV", b"FLV\x01"),
+    ("MIDI", b"MThd"),
+    ("PCAP-LE", b"\xd4\xc3\xb2\xa1"),
+    ("PCAP-BE", b"\xa1\xb2\xc3\xd4"),
+    ("PCAPNG", b"\x0a\x0d\x0d\x0a"),
+    ("WASM", b"\x00asm"),
+    ("DEX", b"dex\n"),
+    ("CLASS", b"\xca\xfe\xba\xbe"),
+    ("RTF", b"{\\rtf"),
+    ("CHM", b"ITSF"),
 ];
 const CHUNK: usize = 1024 * 1024;
-const OVERLAP: usize = 7;
+const OVERLAP: usize = 15;
 
 fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
     let mut buf = vec![0u8; CHUNK + OVERLAP];
@@ -158,6 +178,13 @@ mod tests {
     #[test] fn candidate_false_jpeg() {
         let mut r=io::Cursor::new([255,216,255,217]);
         assert_eq!(inspect_candidate(&mut r,4,0,"JPEG").unwrap(),("extent-unverified",0));
+    }
+    #[test] fn longest_signature_boundary() {
+        let sig=b"SQLite format 3\x00";
+        for split in 1..sig.len() {
+            let mut data=vec![0;CHUNK-split];data.extend_from_slice(sig);
+            assert!(hits(&data[..]).contains(&((CHUNK-split) as u64,"SQLITE".into())));
+        }
     }
     #[test] fn empty() { assert!(hits(&b""[..]).is_empty()); }
     #[test] fn truncated() { assert!(hits(&b"%PDF"[..]).is_empty()); }
