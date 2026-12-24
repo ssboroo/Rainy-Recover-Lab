@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod pdf_repair;
+
+#[cfg(test)]
 mod video_repair;
 
 #[cfg(test)]
