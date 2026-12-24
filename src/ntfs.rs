@@ -81,3 +81,34 @@ pub fn deleted_record(b:&[u8])->Option<DeletedRecord>{
  #[test]fn active(){let mut b=record();b[22]=1;assert!(deleted_record(&b).is_none());}
  #[test]fn corrupt(){let mut b=record();b[52]=0;assert!(deleted_record(&b).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct Run{pub vcn:u64,pub lcn:Option<u64>,pub clusters:u64}
+/// Decode mapping pairs from a validated nonresident attribute.
+/// Sparse runs are represented explicitly; no allocation ownership is inferred.
+pub fn runs(b:&[u8],start_vcn:u64,volume_clusters:u64,limit:usize)->Option<Vec<Run>>{
+ let mut p=0usize;let mut vcn=start_vcn;let mut lcn=0i128;let mut out=Vec::new();
+ while p<b.len(){
+ let h=b[p];p+=1;if h==0{return Some(out);}
+ if out.len()>=limit.min(65536){return None;}
+ let n=(h&15) as usize;let m=(h>>4) as usize;
+ if n==0||n>8||m>8||p+n+m>b.len(){return None;}
+ let mut len=[0u8;8];len[..n].copy_from_slice(&b[p..p+n]);p+=n;
+ let clusters=u64::from_le_bytes(len);if clusters==0{return None;}
+ let physical=if m==0{None}else{
+ let mut delta=[if b[p+m-1]&128!=0{255}else{0};8];delta[..m].copy_from_slice(&b[p..p+m]);p+=m;
+ lcn=lcn.checked_add(i64::from_le_bytes(delta) as i128)?;
+ let x=u64::try_from(lcn).ok()?;
+ if x.checked_add(clusters)?>volume_clusters{return None;}Some(x)
+ };
+ out.push(Run{vcn,lcn:physical,clusters});vcn=vcn.checked_add(clusters)?;
+ }
+ None
+}
+#[cfg(test)]mod run_tests{
+ use super::*;
+ #[test]fn fragmented(){assert_eq!(runs(&[0x11,3,10,0x11,2,0xfd,0],0,100,8),Some(vec![Run{vcn:0,lcn:Some(10),clusters:3},Run{vcn:3,lcn:Some(7),clusters:2}]));}
+ #[test]fn sparse(){assert_eq!(runs(&[1,4,0],0,100,8).unwrap()[0].lcn,None);}
+ #[test]fn invalid(){for b in [&[0x11,1,255,0][..],&[0x11,2,99,0],&[0x11,1,2],&[0x11,0,2,0]]{assert!(runs(b,0,100,8).is_none());}}
+ #[test]fn limit(){assert!(runs(&[0x11,1,2,0],0,100,0).is_none());}
+}
