@@ -1,0 +1,31 @@
+name: Offline identification smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/*siegfried*'
+      - '.github/workflows/siegfried-smoke.yml'
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/fetch_siegfried.py archives
+      - run: python tools/stage_siegfried.py archives staged
+      - name: Identify known PDF using pinned local signatures
+        shell: pwsh
+        run: |
+          $sf = @(Get-ChildItem staged -Recurse -File -Filter sf.exe)
+          $sig = @(Get-ChildItem staged -Recurse -File -Filter default.sig)
+          if ($sf.Count -ne 1 -or $sig.Count -lt 1) { throw "Unexpected archive layout" }
+          $sample = Join-Path $env:RUNNER_TEMP "sample.pdf"
+          [IO.File]::WriteAllText($sample, "%PDF-1.4`n%%EOF`n", [Text.Encoding]::ASCII)
+          $result = & $sf[0].FullName -home $sig[0].DirectoryName -sig $sig[0].Name -json $sample
+          if ($LASTEXITCODE -ne 0) { throw "Identification failed" }
+          $json = ($result -join "`n") | ConvertFrom-Json
+          if (-not ($json.files.matches | Where-Object { $_.mime -eq 'application/pdf' })) { throw "Expected PDF match" }
+          $result
