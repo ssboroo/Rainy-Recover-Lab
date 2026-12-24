@@ -20,3 +20,42 @@ impl Geometry{pub fn offset(&self,n:u64)->Option<u64>{if n<2||n>=self.clusters+2
  #[test]fn truncated(){assert!(parse(&boot(),512).is_none());}
  #[test]fn invalid_shift(){let mut b=boot();b[109]=255;assert!(parse(&b,512000).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct DeletedFile{pub name:String,pub first_cluster:u64,pub size:u64,pub valid_size:u64,pub contiguous_hint:bool}
+/// Parse inactive entry sets from a directory buffer. Allocation ownership is not verified.
+pub fn deleted_files(b:&[u8],g:&Geometry)->Vec<DeletedFile>{
+ let mut out=Vec::new();let mut i=0;
+ let count=(b.len()/32).min(65536);
+ while i<count{
+ let e=&b[i*32..(i+1)*32];if e[0]==0{break;}
+ if e[0]!=0x05{i+=1;continue;}
+ let n=e[1] as usize;
+ if !(2..=18).contains(&n)||i+n>=count{i+=1;continue;}
+ let set=&b[i*32..(i+n+1)*32];i+=n+1;
+ let mut checksum=0u16;
+ for (j,&v) in set.iter().enumerate(){if j==2||j==3{continue;}let v=if j%32==0{v|0x80}else{v};checksum=checksum.rotate_right(1).wrapping_add(v as u16);}
+ if checksum!=u16::from_le_bytes([set[2],set[3]]){continue;}
+ let s=&set[32..64];if s[0]!=0x40||s[1]&!3!=0{continue;}
+ let len=s[3] as usize;if len==0||n!=1+(len+14)/15{continue;}
+ let mut name=Vec::new();
+ for e in set[64..].chunks_exact(32){if e[0]!=0x41{break;}for v in e[2..].chunks_exact(2){name.push(u16::from_le_bytes([v[0],v[1]]));}}
+ if name.len()<len{continue;}name.truncate(len);
+ let Ok(name)=String::from_utf16(&name) else{continue;};
+ if name.chars().any(|c|c.is_control()||"/\\:*?\x22<>|".contains(c)){continue;}
+ let valid_size=u64::from_le_bytes(s[8..16].try_into().unwrap());
+ let first_cluster=u32::from_le_bytes(s[20..24].try_into().unwrap()) as u64;
+ let size=u64::from_le_bytes(s[24..32].try_into().unwrap());
+ if valid_size>size||size>g.clusters.saturating_mul(g.cluster_bytes)||(size>0&&g.offset(first_cluster).is_none()){continue;}
+ out.push(DeletedFile{name,first_cluster,size,valid_size,contiguous_hint:s[1]&2!=0});
+ }
+ out
+}
+#[cfg(test)]mod deleted_tests{
+ use super::*;
+ fn g()->Geometry{Geometry{sector:512,cluster_bytes:4096,heap:16384,clusters:100,root:2}}
+ fn entry()->[u8;96]{let mut b=[0;96];b[0]=5;b[1]=2;b[32]=0x40;b[33]=3;b[35]=1;b[40]=10;b[52]=3;b[56]=10;b[64]=0x41;b[66..68].copy_from_slice(&0x0410u16.to_le_bytes());let mut c=0u16;for (j,&v) in b.iter().enumerate(){if j!=2&&j!=3{c=c.rotate_right(1).wrapping_add(if j%32==0{(v|128) as u16}else{v as u16});}}b[2..4].copy_from_slice(&c.to_le_bytes());b}
+ #[test]fn unicode(){let v=deleted_files(&entry(),&g());assert_eq!(v.len(),1);assert_eq!(v[0].name,"А");assert_eq!(v[0].size,10);}
+ #[test]fn damaged(){let mut b=entry();b[66]^=1;assert!(deleted_files(&b,&g()).is_empty());}
+ #[test]fn truncated(){assert!(deleted_files(&entry()[..64],&g()).is_empty());}
+}
