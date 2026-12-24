@@ -58,3 +58,35 @@ mod tests {
         assert_eq!(matches(b"AB",&[Part{bytes:b"A",min_gap:2,max_gap:1}]),None);
     }
 }
+
+/// Parse an ordered exact-anchor expression: HEX{min,max}HEX.
+/// Initial gap is supplied separately; malformed expressions fail closed.
+pub fn expression(window: &[u8], pattern: &str, min: usize, max: usize) -> Option<bool> {
+    if !pattern.is_ascii() || pattern.len()>8192 { return None; }
+    let mut rest=pattern;
+    let mut anchors=Vec::new();
+    let mut gaps=Vec::new();
+    let mut gap=(min,max);
+    loop {
+        let end=rest.find('{').unwrap_or(rest.len());
+        let hex=&rest[..end];
+        if hex.is_empty() || hex.len()%2!=0 || hex.len()>256 || anchors.len()>=32 {return None;}
+        let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
+        anchors.push(bytes);gaps.push(gap);
+        if end==rest.len(){break;}
+        let tail=&rest[end+1..];let close=tail.find('}')?;
+        let (a,b)=tail[..close].split_once(',')?;
+        gap=(a.parse().ok()?,b.parse().ok()?);
+        rest=&tail[close+1..];
+    }
+    if anchors.iter().map(Vec::len).sum::<usize>()<4{return None;}
+    let parts:Vec<_>=anchors.iter().zip(gaps).map(|(bytes,(min_gap,max_gap))|Part{bytes,min_gap,max_gap}).collect();
+    matches(window,&parts)
+}
+#[cfg(test)]
+#[test]
+fn expression_test(){
+    assert_eq!(expression(b"ABxxCD","4142{1,3}4344",0,0),Some(true));
+    assert_eq!(expression(b"ABCD","4142{1,3}4344",0,0),Some(false));
+    assert_eq!(expression(b"ABCD","4142{3,1}4344",0,0),None);
+}
