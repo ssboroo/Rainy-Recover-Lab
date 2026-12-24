@@ -435,6 +435,22 @@ fn native_identify(catalog: &Path, file: &Path) -> io::Result<Vec<String>> {
     Ok(identify_catalog(&b,&tail,&rules))
 }
 
+fn repair_candidate(kind: &str, input: &[u8]) -> io::Result<Vec<u8>> {
+    let output = match kind {
+        "jpeg" => jpeg_carve::salvage_eoi(input)?,
+        "png" => png_repair::salvage_metadata(input)?.0,
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput,"unsupported repair type")),
+    };
+    let n = output.len() as u64;
+    let checked = match kind {
+        "jpeg" => jpeg_carve::extent(output.as_slice(),n)?,
+        "png" => png_carve::extent(output.as_slice(),n)?,
+        _ => unreachable!(),
+    };
+    if checked != n {return Err(io::Error::new(io::ErrorKind::InvalidData,"repair extent mismatch"));}
+    Ok(output)
+}
+
 fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     if !path.is_file() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular file required"));}
     let mut file=File::open(path)?;
