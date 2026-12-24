@@ -30,3 +30,33 @@ pub fn diagnose(mut r:impl Read,budget:u64,max_chunks:usize)->io::Result<Vec<Chu
  #[test]fn limits(){let b=fixture();assert!(diagnose(&b[..],19,1).is_err());assert!(diagnose(&b[..],20,0).is_err());}
  #[test]fn truncated(){let b=fixture();assert!(diagnose(&b[..19],20,1).is_err());}
 }
+
+ /// Remove only corrupt optional text/time metadata; preserve all other chunks.
+ /// Output is a structural candidate, not a decoded/validated image.
+ pub fn salvage_metadata(input:&[u8])->io::Result<(Vec<u8>,usize)>{
+  let bad=||io::Error::new(io::ErrorKind::InvalidData,"unsafe PNG repair");
+  if input.len()>32*1024*1024{return Err(bad());}
+  let chunks=diagnose(input,input.len() as u64,65536)?;
+  if chunks.first().map(|c|(&c.kind,c.length))!=Some((b"IHDR",13)) || !chunks.iter().any(|c|&c.kind==b"IDAT"){return Err(bad());}
+  let mut output=input[..8].to_vec();let mut removed=0;
+  for c in chunks{
+   if !c.crc_ok {
+    if matches!(&c.kind,b"tEXt"|b"zTXt"|b"iTXt"|b"tIME"){removed+=1;continue;}
+    return Err(bad());
+   }
+   let start=c.offset as usize;let end=start+12+c.length as usize;
+   if &c.kind==b"IEND"&&(c.length!=0||end!=input.len()){return Err(bad());}
+   output.extend_from_slice(&input[start..end]);
+  }
+  Ok((output,removed))
+ }
+ #[cfg(test)]mod salvage_tests{
+ use super::*;
+ fn chunk(b:&mut Vec<u8>,kind:&[u8;4],data:&[u8],damage:bool){
+ b.extend_from_slice(&(data.len() as u32).to_be_bytes());b.extend_from_slice(kind);b.extend_from_slice(data);
+ let value=!crc(crc(!0,kind),data);b.extend_from_slice(&(value^u32::from(damage)).to_be_bytes());
+ }
+ fn fixture(kind:&[u8;4])->Vec<u8>{let mut b=b"\x89PNG\r\n\x1a\n".to_vec();chunk(&mut b,b"IHDR",&[0;13],false);chunk(&mut b,kind,b"x",true);chunk(&mut b,b"IDAT",b"x",false);chunk(&mut b,b"IEND",b"",false);b}
+ #[test]fn removes_text(){let b=fixture(b"tEXt");let (out,n)=salvage_metadata(&b).unwrap();assert_eq!(n,1);assert_eq!(out.len(),b.len()-13);assert!(diagnose(&out[..],out.len() as u64,4).unwrap().iter().all(|c|c.crc_ok));}
+ #[test]fn refuses_corrupt_image_data(){assert!(salvage_metadata(&fixture(b"IDAT")).is_err());}
+ }
