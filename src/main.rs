@@ -349,7 +349,7 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
 
  // External catalog: ID<TAB>offset<TAB>hex bytes, exact matches only.
  // Intended for known file starts, not arbitrary raw carving.
- fn catalog_rules(s:&str)->Option<Vec<(String,usize,Vec<u8>)>>{
+ fn catalog_rules(s:&str)->Option<Vec<(String,usize,Vec<Option<u8>>)>>{
  if s.len()>4*1024*1024{return None;}
  let mut rules=Vec::new();let mut seen=std::collections::BTreeSet::new();
  for line in s.lines(){
@@ -357,21 +357,23 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
  let mut fields=line.split('\t');
  let id=fields.next()?;let offset:usize=fields.next()?.parse().ok()?;let hex=fields.next()?;
  if fields.next().is_some()||id.is_empty()||id.len()>80||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_./".contains(&b))||hex.len()<8||hex.len()>256||hex.len()%2!=0||!hex.is_ascii()||rules.len()>=32768{return None;}
- let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
+ let bytes=(0..hex.len()).step_by(2).map(|i|if &hex[i..i+2]=="??"{Some(None)}else{u8::from_str_radix(&hex[i..i+2],16).ok().map(Some)}).collect::<Option<Vec<_>>>()?;
+ if bytes.iter().filter(|b|b.is_some()).count()<4{return None;}
  if offset.checked_add(bytes.len())?>65536{return None;}
  let rule=(id.to_owned(),offset,bytes);
  if seen.insert(rule.clone()){rules.push(rule);}
  }
  Some(rules)
  }
- fn identify_catalog(b:&[u8],rules:&[(String,usize,Vec<u8>)])->Vec<String>{
+ fn identify_catalog(b:&[u8],rules:&[(String,usize,Vec<Option<u8>>)])->Vec<String>{
  let mut hits=std::collections::BTreeSet::new();
- for (id,offset,bytes) in rules{if offset.checked_add(bytes.len()).and_then(|end|b.get(*offset..end))==Some(bytes.as_slice()){hits.insert(id.clone());}}
+ for (id,offset,bytes) in rules{if let Some(slice)=offset.checked_add(bytes.len()).and_then(|end|b.get(*offset..end)){if bytes.iter().zip(slice).all(|(pattern,actual)|pattern.map_or(true,|v|v==*actual)){hits.insert(id.clone());}}}
  hits.into_iter().collect()
  }
  #[cfg(test)]mod catalog_rule_tests{
  use super::*;
  #[test]fn offset(){let r=catalog_rules("example\t2\t41424344").unwrap();assert_eq!(identify_catalog(b"xxABCD",&r),vec!["example"]);}
+ #[test]fn wildcard(){let r=catalog_rules("a\t0\t4142??4344").unwrap();assert_eq!(identify_catalog(b"ABxCD",&r),vec!["a"]);assert!(identify_catalog(b"ABxCE",&r).is_empty());assert!(identify_catalog(b"AB",&r).is_empty());assert!(catalog_rules("a\t0\t????????").is_none());}
  #[test]fn duplicate(){assert_eq!(catalog_rules("a\t0\t41424344\na\t0\t41424344").unwrap().len(),1);}
  #[test]fn invalid(){for s in ["a\t65535\t41424344","a\t0\tzzzzzzzz","a\t0\t1234"]{assert!(catalog_rules(s).is_none());}}
  }
