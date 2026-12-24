@@ -1,7 +1,7 @@
 # RAINY RECOVER LAB
 Offline portable data recovery and SSD/NAND research platform.
 
-**Status:** Experimental Rust CLI with read-only input. The platform features below are roadmap items.
+**Status:** Experimental Rust engine and Windows x64 desktop preview. Physical acquisition is disabled.
 
 - Windows x64 portable ZIP; no installer.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
@@ -9,6 +9,21 @@ Offline portable data recovery and SSD/NAND research platform.
 - Physically erased NAND recovery is not a supported capability.
 
 [Engineering master plan](docs/MASTER_PLAN.md) | [Safety policy](docs/SAFETY_POLICY.md) | [Acceptance tests](docs/ACCEPTANCE_TESTS.md)
+
+## Windows desktop preview
+
+Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Windows Actions run. Extract both executables together to a separate working disk. Launch **RainyRecoverLab.exe** as an ordinary user. The self-contained WinForms client invokes the adjacent Rust executable directly. Do not run either binary from the disk being recovered. Framework extraction can use the Windows temporary directory. This unsigned preview is not a validated forensic release.
+
+1. Use **Диск шалгах** to query a Windows physical disk number (metadata only). Permission or unsupported device errors appear in the log. The application never changes disk attributes.
+2. Use **Дүрс нээх** to select an existing regular image. Choose its logical sector size, then **Хайх**. Keep the source unchanged. The client holds a read-only handle while selected.
+3. Review up to 4096 JPEG, PNG and classic ZIP candidates. Matches are tentative. Choose several checkboxes, select a separate physical destination drive and click **Сонгосныг сэргээх**. Confirm the count and drive. The engine rechecks each candidate and uses generated offset names. No arbitrary paths are accepted.
+4. **Зогсоох** ends the worker. Already published candidates remain. Interrupted copies may leave .partial files. The GUI log is transient. Use the command line for complete maps and checkpointed scans.
+
+## Media error handling and batch selection
+
+- `rainy-recover --disk-info 1` requests size, logical sector, offline and read-only flags. No sector contents are returned. The raw read test is ignored by default, checks both flags, and is limited to 8 MiB. Independent physical lab validation remains pending.
+- `rainy-recover --scan-resilient 512 backup.img` (or 4096) uses 64 KiB blocks. On selected media errors it isolates sectors and retries a failed sector once. TSV rows **bad** contain decimal start and length. Lost bytes are never synthesized and signatures cannot span gaps. The final status is **partial** if any gap remains. Stop after 16 consecutive or 4096 total missing sectors. Short reads and non-media errors abort. This mode does not support --resume. The operating system can delay a read.
+- `rainy-recover --export-batch E: backup.img` reads up to 4096 distinct selections from standard input, one per line (e.g. `JPEG 4096` and `ZIP 900000`). End input with EOF. All syntax is validated before any output file is created. Existing files and invalid candidates are reported separately. Other errors stop the batch. Never use untrusted metadata as shell commands.
 
 ## Image analysis
 

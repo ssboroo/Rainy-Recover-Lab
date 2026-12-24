@@ -28,6 +28,7 @@ jobs:
           dotnet publish desktop/RainyRecoverLab.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item target/release/rainy-recover.exe portable/
+          Copy-Item desktop/START-MN.txt portable/
           $proc = Start-Process -FilePath ./portable/RainyRecoverLab.exe -ArgumentList '--smoke' -PassThru -RedirectStandardError smoke.log
           if (!$proc.WaitForExit(60000)) { $proc.Kill(); throw 'Desktop smoke timeout' }
           Get-Content smoke.log
@@ -36,5 +37,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           name: Rainy-Recover-Lab-Windows-x64
-          path: portable/*.exe
+          path: |
+            portable/*.exe
+            portable/START-MN.txt
           if-no-files-found: error

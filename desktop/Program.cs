@@ -73,12 +73,13 @@ sealed class RecoveryForm : Form
         sector.Items.AddRange(new object[]{"512","4096"});
         sector.SelectedIndex = 0;
         drive.DropDown += (_,_) => RefreshDrives();
+        drive.SelectedIndexChanged += (_,_) => UpdateUI();
         RefreshDrives();
         var title = Caption("RAINY  /  RECOVER LAB");
         title.Font = new Font("Segoe UI",16,FontStyle.Bold);
-        hits.Columns.Add("Файлын төрөл",185);
-        hits.Columns.Add("Байт хаяг",215);
-        hits.Columns.Add("Төлөв",300);
+        hits.Columns.Add("Төрөл",125);
+        hits.Columns.Add("Байт хаяг",175);
+        hits.Columns.Add("Төлөв",242);
         var split = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,65));
         split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,35));
@@ -115,12 +116,12 @@ sealed class RecoveryForm : Form
         hits.ItemChecked += (_,_) => { if (IsHandleCreated) BeginInvoke((Action)UpdateUI); };
         export.Click += async (_,_) => {
             if (guard==null || drive.SelectedItem is not string dest) return;
-            var selection = hits.CheckedItems.Cast<ListViewItem>().Select(i=>(string)i.Tag!).ToArray();
+            var selection = SelectionText();
             if (selection.Length==0) return;
-            if (MessageBox.Show($"Сонгосон {selection.Length} файлыг {dest} дискний үндсэн хавтаст хадгалах уу?",
+            if (MessageBox.Show($"Сонгосон {hits.CheckedItems.Count} файлыг {dest} дискний үндсэн хавтаст хадгалах уу?",
                 Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes) return;
             saved=0;
-            await Run(new[]{"--export-batch",dest,guard.Name},string.Join("\n",selection));
+            await Run(new[]{"--export-batch",dest,guard.Name},selection);
         };
         FormClosing += (_,e) => {
             if (active!=null) { active.Cancel(); e.Cancel=true; }
@@ -130,6 +131,7 @@ sealed class RecoveryForm : Form
         UpdateUI();
     }
 
+    string SelectionText() => string.Join("\n",hits.CheckedItems.Cast<ListViewItem>().Select(i=>(string)i.Tag!));
     void RefreshDrives()
     {
         drive.Items.Clear();
@@ -157,10 +159,11 @@ sealed class RecoveryForm : Form
         scan.Enabled=idle && guard!=null;
         stop.Enabled=!idle;
         count.Text=$"Сонгосон {hits.CheckedItems.Count}";
-        export.Enabled=idle && guard!=null && hits.CheckedItems.Count>0;
+        export.Enabled=idle && guard!=null && hits.CheckedItems.Count>0 && drive.SelectedIndex>=0;
     }
     void SelectImage(string file)
     {
+        if (!File.Exists(file) || file.StartsWith(@"\\.\") || file.StartsWith(@"\\?\")) throw new IOException("Энгийн дүрс файл сонгоно уу");
         var next = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);
         guard?.Dispose();
         guard=next;
@@ -261,16 +264,18 @@ sealed class RecoveryForm : Form
     {
         string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString()+".img");
         try {
-            File.WriteAllBytes(path,new byte[]{1,255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217});
+            var jpeg = new byte[]{1,255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217};
+            File.WriteAllBytes(path,jpeg.Concat(jpeg).ToArray());
             SelectImage(path);
             await Scan();
-            if(hits.Items.Count!=1 || progress.Value!=1000 || (string?)hits.Items[0].Tag!="JPEG 1")
+            if(hits.Items.Count!=2 || progress.Value!=1000 || (string?)hits.Items[0].Tag!="JPEG 1")
                 throw new Exception("GUI scan failed: "+log.Text);
-            hits.Items[0].Checked=true; UpdateUI();
+            drive.SelectedItem=path[..2]; hits.Items[0].Checked=true; hits.Items[1].Checked=true; UpdateUI();
+            if(SelectionText()!="JPEG 1\nJPEG 30") throw new Exception("Wrong selection");
             if(!export.Enabled) throw new Exception("Selection failed");
             theme.PerformClick();
             if(!dark) throw new Exception("Theme failed");
-            int code=await Run(new[]{"--export-batch",path[..2],path},"JPEG 1");
+            int code=await Run(new[]{"--export-batch",path[..2],path},SelectionText());
             if(code==0 || !log.Text.Contains("PermissionDenied")) throw new Exception("Same-volume rejection failed: "+log.Text);
         } finally {guard?.Dispose();guard=null;File.Delete(path);}
     }
