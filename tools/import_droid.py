@@ -33,7 +33,7 @@ def convert(root):
         sub = subs[0]
         if sub.get("SubSeqMinOffset", "0") != sub.get("SubSeqMaxOffset", "0"):
             continue
-        if any(local(x) != "Sequence" for x in sub):
+        if any(local(x) not in ("Sequence", "DefaultShift", "Shift") for x in sub):
             continue
         vals = children(sub, "Sequence")
         if len(vals) != 1:
