@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod png_repair;
+
+#[cfg(test)]
 mod recovery;
 
 #[cfg(test)]
