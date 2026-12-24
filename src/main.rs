@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod ext4;
+
+#[cfg(test)]
 mod ntfs;
 
 #[cfg(test)]
