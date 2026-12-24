@@ -34,3 +34,50 @@ pub fn fixup(raw:&[u8],sector:usize)->Option<Vec<u8>>{
  #[test]fn restores(){let b=fixup(&rec(),512).unwrap();assert_eq!(&b[510..512],&[3,4]);assert_eq!(&b[1022..],&[5,6]);}
  #[test]fn torn(){let mut b=rec();b[510]=0;assert!(fixup(&b,512).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct DeletedRecord{pub names:Vec<(String,u64)>,pub resident:Option<Vec<u8>>}
+/// Accepts a private, fixup-validated MFT record. No attribute-list traversal.
+pub fn deleted_record(b:&[u8])->Option<DeletedRecord>{
+ if b.len()<48||b.len()>65536||!b.starts_with(b"FILE"){return None;}
+ let u16at=|i:usize|u16::from_le_bytes(b[i..i+2].try_into().unwrap()) as usize;
+ let flags=u16at(22);
+ if flags&3!=0||b[32..40].iter().any(|&v|v!=0){return None;}
+ let used=u32::from_le_bytes(b[24..28].try_into().ok()?) as usize;
+ let mut p=u16at(20);
+ if used>b.len()||p<48||p%8!=0||p>=used{return None;}
+ let mut out=DeletedRecord{names:Vec::new(),resident:None};
+ let mut data_seen=false;
+ while p+4<=used{
+ let kind=u32::from_le_bytes(b[p..p+4].try_into().ok()?);
+ if kind==0xffffffff{return Some(out);}
+ if p+16>used{return None;}
+ let len=u32::from_le_bytes(b[p+4..p+8].try_into().ok()?) as usize;
+ if len<24||len%8!=0||p+len>used{return None;}
+ let a=&b[p..p+len];p+=len;
+ if a[8]>1{return None;}
+ if kind==0x20{return None;}
+ if kind==0x80&&a[9]==0{if data_seen{return None;}data_seen=true;}
+ if a[8]!=0{continue;}
+ let n=u32::from_le_bytes(a[16..20].try_into().ok()?) as usize;
+ let off=u16::from_le_bytes(a[20..22].try_into().ok()?) as usize;
+ if off<24{return None;}
+ let v=a.get(off..off.checked_add(n)?)?;
+ if kind==0x30{
+ if v.len()<66{return None;}
+ let units=v[64] as usize;let name=v.get(66..66+units*2)?;
+ let chars:Vec<u16>=name.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).collect();
+ let name=String::from_utf16(&chars).ok()?;
+ let parent=u64::from_le_bytes(v[..8].try_into().ok()?);
+ out.names.push((name,parent));
+ }else if kind==0x80&&a[9]==0&&a[12..14]==[0,0]{out.resident=Some(v.to_vec());}
+ }
+ None
+}
+#[cfg(test)]mod deleted_tests{
+ use super::*;
+ fn record()->Vec<u8>{let mut b=vec![0;1024];b[..4].copy_from_slice(b"FILE");b[20]=48;b[24]=84;b[48]=0x80;b[52]=32;b[64]=3;b[68]=24;b[72..75].copy_from_slice(b"abc");b[80..84].fill(255);b}
+ #[test]fn resident(){assert_eq!(deleted_record(&record()).unwrap().resident,Some(b"abc".to_vec()));}
+ #[test]fn active(){let mut b=record();b[22]=1;assert!(deleted_record(&b).is_none());}
+ #[test]fn corrupt(){let mut b=record();b[52]=0;assert!(deleted_record(&b).is_none());}
+}
