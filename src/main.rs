@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod ntfs;
+
+#[cfg(test)]
 mod exfat;
 
 #[cfg(test)]
