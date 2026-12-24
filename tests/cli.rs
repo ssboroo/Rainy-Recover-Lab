@@ -15,9 +15,12 @@ fn read_only_commands() {
     let pdf = b"%PDF-1.7\n%%EOF";
     fs::write(&path, pdf).unwrap();
     assert!(ok(&[]).contains("found\t0\tPDF"));
-    assert!(ok(&["--inspect", "pdf"]).contains("eof: true"));
-    assert!(ok(&["--preview", "1", "3"]).contains("PDF"));
-    assert!(!run(&["--preview", "18446744073709551615", "2"]).status.success());
+    assert!(ok(&["--diagnose", "pdf"]).contains("eof=true"));
+    let preview = |offset: &str| Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .arg("--preview-text").arg(&path).args([offset, "3"]).output().unwrap();
+    assert!(String::from_utf8(preview("1").stdout).unwrap().contains("PDF"));
+    assert!(!preview("18446744073709551615").status.success());
+    assert!(!run(&["--fat32-deleted"]).status.success());
     assert!(!run(&["--verify", "JPEG", "0"]).status.success());
     assert_eq!(fs::read(&path).unwrap().as_slice(), pdf);
     let mut volume = vec![0u8; 2048];
@@ -31,4 +34,55 @@ fn read_only_commands() {
     assert_eq!(fs::read(&path).unwrap(), jpg);
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn fat32_deleted_preserves_parent_and_filters_extension() {
+    use std::io::{Seek, SeekFrom, Write};
+    let path = std::env::temp_dir().join(format!("rainy-fat-{}.img", std::process::id()));
+    let mut f = fs::File::create_new(&path).unwrap();
+    f.set_len(70000 * 512).unwrap();
+    let mut boot = [0u8; 512];
+    boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+    boot[13] = 1;
+    boot[14] = 32;
+    boot[16] = 2;
+    boot[32..36].copy_from_slice(&70000u32.to_le_bytes());
+    boot[36..40].copy_from_slice(&600u32.to_le_bytes());
+    boot[44] = 2;
+    boot[510..].copy_from_slice(&[0x55, 0xaa]);
+    f.write_all(&boot).unwrap();
+    let data = 1232 * 512;
+    f.seek(SeekFrom::Start(data)).unwrap();
+    let mut root = [0u8; 512];
+    root[..11].copy_from_slice(b"DCIM       ");
+    root[11] = 16;
+    root[26] = 3;
+    f.write_all(&root).unwrap();
+    let mut sub = [0u8; 512];
+    sub[..11].copy_from_slice(b"\xe5HOTO   JPG");
+    sub[11] = 32;
+    sub[26] = 5;
+    sub[28] = 40;
+    sub[32..43].copy_from_slice(b"\xe5EPORT  PDF");
+    sub[43] = 32;
+    f.write_all(&sub).unwrap();
+    drop(f);
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .arg("--fat32-deleted").args(args).arg(&path).output().unwrap();
+    let all = run(&[]);
+    assert!(all.status.success());
+    let text = String::from_utf8(all.stdout).unwrap();
+    assert!(text.contains("JPG\t/DCIM/\t?HOTO.JPG\t40\t631296\t5"));
+    assert!(text.contains("PDF\t/DCIM/\t?EPORT.PDF"));
+    let filtered = run(&["jpg"]);
+    assert!(filtered.status.success());
+    assert_eq!(String::from_utf8(filtered.stdout).unwrap().lines().count(), 2);
+    assert!(!run(&["bad-ext"]).status.success());
+    let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.seek(SeekFrom::Start(data + 26)).unwrap();
+    f.write_all(&[2]).unwrap();
+    drop(f);
+    assert!(!run(&[]).status.success());
+    fs::remove_file(path).unwrap();
 }
