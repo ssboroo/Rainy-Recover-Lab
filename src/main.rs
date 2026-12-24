@@ -521,5 +521,4 @@ mod tests {
     #[test] fn output_error_propagates() { assert!(scan(&b"%PDF-"[..], |_,_| Err(io::Error::new(io::ErrorKind::BrokenPipe,"closed"))).is_err()); }
 }
 
-#[cfg(test)]
 mod sequence;
