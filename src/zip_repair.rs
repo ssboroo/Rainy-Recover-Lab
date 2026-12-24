@@ -26,3 +26,23 @@ pub fn salvage(input:&[u8])->Vec<Entry>{
  #[test]fn corrupt(){let mut b=fixture();b[33]^=1;assert!(salvage(&b).is_empty());}
  #[test]fn truncated(){let b=fixture();assert!(salvage(&b[..33]).is_empty());}
 }
+
+/// Rebuild a classic stored ZIP with generated safe names, preserving payload bytes.
+/// Original names remain in the salvage report, never become filesystem paths.
+pub fn rebuild(input:&[u8])->Option<Vec<u8>>{
+ let entries=salvage(input);if entries.is_empty(){return None;}
+ let mut out=Vec::new();let mut central=Vec::new();
+ fn w16(b:&mut Vec<u8>,v:u16){b.extend_from_slice(&v.to_le_bytes());}
+ fn w32(b:&mut Vec<u8>,v:u32){b.extend_from_slice(&v.to_le_bytes());}
+ for (i,e) in entries.iter().enumerate(){
+ let name=format!("recovered_{:05}.bin",i+1);let data=&input[e.offset..e.offset+e.length];let crc=crc32(data);let n=data.len() as u32;let offset=out.len() as u32;
+ out.extend_from_slice(b"PK\x03\x04");w16(&mut out,20);for _ in 0..4{w16(&mut out,0);}w32(&mut out,crc);w32(&mut out,n);w32(&mut out,n);w16(&mut out,name.len() as u16);w16(&mut out,0);out.extend_from_slice(name.as_bytes());out.extend_from_slice(data);
+ central.extend_from_slice(b"PK\x01\x02");w16(&mut central,20);w16(&mut central,20);for _ in 0..4{w16(&mut central,0);}w32(&mut central,crc);w32(&mut central,n);w32(&mut central,n);w16(&mut central,name.len() as u16);for _ in 0..4{w16(&mut central,0);}w32(&mut central,0);w32(&mut central,offset);central.extend_from_slice(name.as_bytes());
+ }
+ let offset=out.len() as u32;let size=central.len() as u32;out.extend_from_slice(&central);out.extend_from_slice(b"PK\x05\x06");w16(&mut out,0);w16(&mut out,0);w16(&mut out,entries.len() as u16);w16(&mut out,entries.len() as u16);w32(&mut out,size);w32(&mut out,offset);w16(&mut out,0);Some(out)
+}
+#[cfg(test)]mod rebuild_tests{
+ use super::*;
+ #[test]fn empty(){assert!(rebuild(b"invalid").is_none());}
+ #[test]fn roundtrip(){let mut b=vec![0;30];b[..4].copy_from_slice(b"PK\x03\x04");b[14..18].copy_from_slice(&crc32(b"abc").to_le_bytes());b[18..22].copy_from_slice(&3u32.to_le_bytes());b[22..26].copy_from_slice(&3u32.to_le_bytes());b[26]=1;b.extend_from_slice(b"xabc");let out=rebuild(&b).unwrap();let e=salvage(&out);assert_eq!(e.len(),1);assert_eq!(&out[e[0].offset..e[0].offset+e[0].length],b"abc");assert_eq!(&out[out.len()-22..out.len()-18],b"PK\x05\x06");}
+}
