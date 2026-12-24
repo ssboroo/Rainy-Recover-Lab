@@ -134,3 +134,32 @@ pub fn extent_indexes(b:&[u8],volume_blocks:u64)->Option<(u16,Vec<ExtentIndex>)>
  #[test]fn missing(){assert!(walk_extents(&root(),100,1024,|_|None).is_none());}
  #[test]fn wrong_depth(){assert!(walk_extents(&root(),100,1024,|_|{let mut b=child();b[6]=1;Some(b)}).is_none());}
  }
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum Allocation{Free,Allocated,Unknown}
+/// Callback supplies verified allocation bits for ordinary non-bigalloc ext4.
+/// Free blocks are not proof that historical contents survive.
+pub fn assess_extents(extents:&[Extent],volume:u64,mut allocated:impl FnMut(u64)->Option<bool>)->Allocation{
+ if extents.is_empty()||extents.len()>65536{return Allocation::Unknown;}
+ let mut budget=1048576u64;let mut logical_end=0;let mut ranges=Vec::new();
+ for e in extents{
+ let Some(end)=e.physical.checked_add(e.blocks)else{return Allocation::Unknown;};
+ let Some(next)=e.logical.checked_add(e.blocks)else{return Allocation::Unknown;};
+ if e.blocks==0||e.logical<logical_end||e.physical==0||end>volume||e.blocks>budget{return Allocation::Unknown;}
+ logical_end=next;budget-=e.blocks;ranges.push((e.physical,end));
+ }
+ ranges.sort_unstable();
+ if ranges.windows(2).any(|w|w[0].1>w[1].0){return Allocation::Unknown;}
+ let mut unknown=false;
+ for (start,end) in ranges{for n in start..end{match allocated(n){Some(true)=>return Allocation::Allocated,Some(false)=>{},None=>unknown=true}}}
+ if unknown{Allocation::Unknown}else{Allocation::Free}
+}
+#[cfg(test)]mod allocation_tests{
+ use super::*;
+ fn extent()->Extent{Extent{logical:0,physical:10,blocks:3,unwritten:false}}
+ #[test]fn free(){assert_eq!(assess_extents(&[extent()],100,|_|Some(false)),Allocation::Free);}
+ #[test]fn reused(){assert_eq!(assess_extents(&[extent()],100,|n|Some(n==11)),Allocation::Allocated);}
+ #[test]fn missing(){assert_eq!(assess_extents(&[extent()],100,|_|None),Allocation::Unknown);}
+ #[test]fn outside(){assert_eq!(assess_extents(&[extent()],12,|_|Some(false)),Allocation::Unknown);}
+ #[test]fn overlap(){let mut e=extent();e.logical=3;assert_eq!(assess_extents(&[extent(),e],100,|_|Some(false)),Allocation::Unknown);}
+}
