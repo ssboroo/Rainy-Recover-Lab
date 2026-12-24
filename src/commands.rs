@@ -3,6 +3,7 @@ use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
 
 pub const HELP: &str = "rainy-recover IMAGE
   --geometry VOLUME_IMAGE
+  --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
   --fat32-deleted VOLUME_IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
   --verify JPEG|PNG|ZIP OFFSET IMAGE
@@ -20,6 +21,7 @@ pub fn usage() -> io::Error {
 
 pub enum Action<'a> {
     Geometry,
+    Volume(Option<&'a str>),
     Deleted(Option<&'a str>),
     Verify(&'a str, u64),
 }
@@ -27,6 +29,14 @@ pub enum Action<'a> {
 pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
     Ok(Some(match args {
         [] => return Ok(None),
+        [cmd] if cmd == "--deleted" => Action::Volume(None),
+        [cmd, ext] if cmd == "--deleted" => {
+            let s = ext.to_str().ok_or_else(usage)?;
+            if s.is_empty() || s.len() > 32 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(usage());
+            }
+            Action::Volume(Some(s))
+        }
         [cmd] if cmd == "--geometry" => Action::Geometry,
         [cmd] if cmd == "--fat32-deleted" => Action::Deleted(None),
         [cmd, ext] if cmd == "--fat32-deleted" => {
@@ -48,6 +58,7 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
 
 pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) -> io::Result<()> {
     match action {
+        Action::Volume(ext) => super::volume_index::list(&mut file, size, ext, out),
         Action::Geometry => {
             let mut head = vec![0; size.min(2048) as usize];
             file.read_exact(&mut head)?;

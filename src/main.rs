@@ -1,5 +1,6 @@
 mod commands;
 mod fat_index;
+mod volume_index;
 use rainy_recover::{pdf_repair, png_repair, preview, sqlite_repair, video_repair};
 
 mod zip_carve;
