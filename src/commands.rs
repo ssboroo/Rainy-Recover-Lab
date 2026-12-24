@@ -1,0 +1,89 @@
+use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, recovery};
+use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
+
+pub const HELP: &str = "rainy-recover IMAGE
+  --geometry VOLUME_IMAGE
+  --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
+  --fat32-deleted VOLUME_IMAGE
+  --fat32-deleted EXT VOLUME_IMAGE
+  --verify JPEG|PNG|ZIP OFFSET IMAGE
+  --preview-hex|--preview-text|--preview-image-info IMAGE OFFSET LENGTH
+  --diagnose png|pdf|sqlite|video|zip FILE
+  --repair-preview jpeg|png FILE
+  --identify CATALOG FILE
+  --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
+  --identify-hybrid CATALOG ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
+Offsets and lengths are decimal bytes. Verify reads to a sink without exporting.";
+
+pub fn usage() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, HELP)
+}
+
+pub enum Action<'a> {
+    Geometry,
+    Volume(Option<&'a str>),
+    Deleted(Option<&'a str>),
+    Verify(&'a str, u64),
+}
+
+pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
+    Ok(Some(match args {
+        [] => return Ok(None),
+        [cmd] if cmd == "--deleted" => Action::Volume(None),
+        [cmd, ext] if cmd == "--deleted" => {
+            let s = ext.to_str().ok_or_else(usage)?;
+            if s.is_empty() || s.len() > 32 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(usage());
+            }
+            Action::Volume(Some(s))
+        }
+        [cmd] if cmd == "--geometry" => Action::Geometry,
+        [cmd] if cmd == "--fat32-deleted" => Action::Deleted(None),
+        [cmd, ext] if cmd == "--fat32-deleted" => {
+            let s = ext.to_str().ok_or_else(usage)?;
+            if s.is_empty() || s.len() > 3 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(usage());
+            }
+            Action::Deleted(Some(s))
+        }
+        [cmd, kind, offset] if cmd == "--verify" => {
+            let kind = kind.to_str().ok_or_else(usage)?;
+            if !matches!(kind, "JPEG" | "PNG" | "ZIP") { return Err(usage()); }
+            let n = offset.to_str().and_then(|s| s.parse().ok()).ok_or_else(usage)?;
+            Action::Verify(kind, n)
+        }
+        _ => return Err(usage()),
+    }))
+}
+
+pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) -> io::Result<()> {
+    match action {
+        Action::Volume(ext) => super::volume_index::list(&mut file, size, ext, out),
+        Action::Geometry => {
+            let mut head = vec![0; size.min(2048) as usize];
+            file.read_exact(&mut head)?;
+            writeln!(out, "FAT32 {:?}", fat32::parse(&head, size))?;
+            writeln!(out, "exFAT {:?}", exfat::parse(&head, size))?;
+            writeln!(out, "NTFS {:?}", ntfs::parse(&head, size))?;
+            writeln!(out, "ext4 {:?}", ext4::parse(head.get(1024..).unwrap_or_default(), size))
+        }
+        Action::Deleted(ext) => super::fat_index::list(&mut file, size, ext, out),
+        Action::Verify(kind, offset) => {
+            let (status, length) = super::inspect_candidate(&mut file, size, offset, kind)?;
+            if status != "extent-checked" {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, status));
+            }
+            let invalid = |e: catalog::Error| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"));
+            let mut list = catalog::Catalog::new(size, 1);
+            list.found(offset, kind).map_err(invalid)?;
+            list.checked(offset, kind, Some(length)).map_err(invalid)?;
+            list.finish().map_err(invalid)?;
+            list.select(offset, kind, true).map_err(invalid)?;
+            for (start, name, len) in list.selected().map_err(invalid)? {
+                let n = recovery::copy_extent(&mut file, &mut io::sink(), size, start, len)?;
+                writeln!(out, "readable\t{start}\t{name}\t{n}")?;
+            }
+            Ok(())
+        }
+    }
+}

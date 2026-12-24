@@ -39,10 +39,19 @@ pub fn fixup(raw:&[u8],sector:usize)->Option<Vec<u8>>{
 pub struct DeletedRecord{pub names:Vec<(String,u64)>,pub resident:Option<Vec<u8>>}
 /// Accepts a private, fixup-validated MFT record. No attribute-list traversal.
 pub fn deleted_record(b:&[u8])->Option<DeletedRecord>{
+ parse_base_record(b, 0)
+}
+
+/// Names of a live base directory, after update-sequence fixup.
+pub fn directory_names(b:&[u8])->Option<Vec<(String,u64)>>{
+ Some(parse_base_record(b, 3)?.names)
+}
+
+fn parse_base_record(b:&[u8], expected_flags:usize)->Option<DeletedRecord>{
  if b.len()<48||b.len()>65536||!b.starts_with(b"FILE"){return None;}
  let u16at=|i:usize|u16::from_le_bytes(b[i..i+2].try_into().unwrap()) as usize;
  let flags=u16at(22);
- if flags&3!=0||b[32..40].iter().any(|&v|v!=0){return None;}
+ if flags&3!=expected_flags||b[32..40].iter().any(|&v|v!=0){return None;}
  let used=u32::from_le_bytes(b[24..28].try_into().ok()?) as usize;
  let mut p=u16at(20);
  if used>b.len()||p<48||p%8!=0||p>=used{return None;}

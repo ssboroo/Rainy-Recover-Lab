@@ -1,36 +1,7 @@
-#[cfg(test)]
-mod ext4;
-
-#[cfg(test)]
-mod ntfs;
-
-#[cfg(test)]
-mod exfat;
-
-#[cfg(test)]
-mod fat32;
-
-mod sqlite_repair;
-
-mod pdf_repair;
-
-mod video_repair;
-
-#[cfg(test)]
-mod office_repair;
-
-#[cfg(test)]
-mod zip_repair;
-
-mod png_repair;
-
-#[cfg(test)]
-mod recovery;
-
-#[cfg(test)]
-mod catalog;
-
-mod preview;
+mod commands;
+mod fat_index;
+mod volume_index;
+use rainy_recover::{pdf_repair, png_repair, preview, sqlite_repair, video_repair};
 
 mod zip_carve;
 
@@ -468,6 +439,12 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     let length=file.metadata()?.len();
     if length>32*1024*1024 {return Err(io::Error::new(io::ErrorKind::InvalidInput,"diagnostic size limit"));}
     match kind {
+        "zip" => {
+            let mut data = vec![0; length as usize];
+            file.read_exact(&mut data)?;
+            let entries = rainy_recover::zip_repair::salvage(&data);
+            println!("stored={} office={:?}", entries.len(), rainy_recover::office_repair::classify(&entries));
+        }
         "pdf"=>{let mut b=Vec::new();file.take(32*1024*1024+1).read_to_end(&mut b)?;
             let r=pdf_repair::inspect(&b).ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"invalid PDF"))?;
             println!("header={} eof={} classic_xref={} assessment={}",r.header,r.eof,r.classic_xref_target,if !r.header || !r.eof {"structural-warning"} else {"inconclusive"});}
@@ -551,7 +528,7 @@ fn main() -> io::Result<()> {
     }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--diagnose")){
         args.next();
-        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --diagnose png|pdf|sqlite|video FILE");
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --diagnose png|pdf|sqlite|video|zip FILE");
         let kind=args.next().ok_or_else(bad)?;
         let file=args.next().ok_or_else(bad)?;
         if args.next().is_some(){return Err(bad());}
@@ -588,13 +565,21 @@ fn main() -> io::Result<()> {
         for id in identify_catalog(&b,&tail,&rules){println!("candidate\\t{id}");}
         return Ok(());
     }
-    let path = args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "usage: rainy-recover IMAGE"))?;
-    if args.next().is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one image path")); }
-    let p = Path::new(&path);
+    let rest: Vec<_> = args.collect();
+    if matches!(rest.as_slice(), [arg] if arg == "--help") {
+        println!("{}", commands::HELP);
+        return Ok(());
+    }
+    let (path, options) = rest.split_last().ok_or_else(commands::usage)?;
+    let action = commands::parse(options)?;
+    let p = Path::new(path);
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
     let f = File::open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
     let size = f.metadata()?.len();
+    if let Some(action) = action {
+        return commands::run(action, f, size, &mut io::stdout().lock());
+    }
     let mut verifier = BufReader::new(File::open(p)?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
     let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));

@@ -1,0 +1,315 @@
+//! Read-only volume-relative metadata. Never turn recovered strings into host paths.
+use rainy_recover::{exfat, ntfs};
+use std::{
+    collections::{HashMap, HashSet},
+    io::{self, Read, Seek, SeekFrom, Write},
+};
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid or unsupported volume metadata")
+}
+fn limit() -> io::Error {
+    io::Error::other("metadata scan limit reached; results incomplete")
+}
+fn u16at(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes([b[i], b[i+1]])
+}
+fn u32at(b: &[u8], i: usize) -> u64 {
+    u32::from_le_bytes(b[i..i+4].try_into().unwrap()) as u64
+}
+fn u64at(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[i..i+8].try_into().unwrap())
+}
+fn read_at(f: &mut (impl Read + Seek), off: u64, b: &mut [u8]) -> io::Result<()> {
+    f.seek(SeekFrom::Start(off))?;
+    f.read_exact(b)
+}
+fn clean(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.chars().any(|c|
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+struct Rows<'a, W> {
+    out: &'a mut W,
+    ext: Option<&'a str>,
+    budget: usize,
+}
+impl<W: Write> Rows<'_, W> {
+    fn emit(&mut self, fs: &str, parent: &str, name: &str, id: u64) -> io::Result<()> {
+        let ext = name.rsplit_once('.').map_or("", |(_, s)| s);
+        if self.ext.is_some_and(|s| !ext.eq_ignore_ascii_case(s)) { return Ok(()); }
+        self.budget = self.budget.checked_sub(parent.len()+name.len()+ext.len()+48).ok_or_else(limit)?;
+        writeln!(self.out, "{fs}\t{ext}\t{parent}\t{name}\t{id}")
+    }
+}
+
+pub fn list(f: &mut (impl Read + Seek), size: u64, filter: Option<&str>, out: &mut impl Write) -> io::Result<()> {
+    let mut boot = [0; 512];
+    read_at(f, 0, &mut boot)?;
+    let mut rows = Rows { out, ext: filter, budget: 32 << 20 };
+    writeln!(rows.out, "filesystem\textension\tparent_path\tdeleted_name\trecord_or_cluster")?;
+    if let Some(g) = ntfs::parse(&boot, size) {
+        scan_ntfs(f, &boot, g, &mut rows)?;
+    } else if let Some(g) = exfat::parse(&boot, size) {
+        scan_exfat(f, &boot, g, &mut rows)?;
+    } else { return Err(invalid()); }
+    rows.out.flush()
+}
+
+// Accept only a complete, non-sparse, single-attribute $MFT data mapping.
+fn mapping(record: &[u8], clusters: u64, g: &ntfs::Geometry) -> Option<(Vec<ntfs::Run>, u64)> {
+    if u16at(record, 22) & 3 != 1 || u64at(record, 32) != 0 { return None; }
+    let used = u32at(record, 24) as usize;
+    let mut p = u16at(record, 20) as usize;
+    if p < 48 || p % 8 != 0 || used > record.len() { return None; }
+    let mut result = None;
+    while p+4 <= used {
+        let kind = u32at(record, p);
+        if kind == 0xffff_ffff { return result; }
+        if kind == 0x20 || p+16 > used { return None; }
+        let len = u32at(record, p+4) as usize;
+        if len < 24 || len%8 != 0 || p+len > used { return None; }
+        let a = &record[p..p+len];
+        p += len;
+        if kind != 0x80 || a[9] != 0 { continue; }
+        if result.is_some() || len < 64 || a[8] != 1 || u16at(a,12) != 0 || u64at(a,16) != 0 { return None; }
+        let offset = u16at(a,32) as usize;
+        if offset < 64 { return None; }
+        let runs = ntfs::runs(a.get(offset..)?, 0, clusters, 4096)?;
+        let end = runs.last()?.vcn.checked_add(runs.last()?.clusters)?;
+        let bytes = u64at(a,48);
+        if runs.first()?.lcn?.checked_mul(g.cluster)? != g.mft ||
+            end != u64at(a,24).checked_add(1)? || bytes > end.checked_mul(g.cluster)? ||
+            bytes < 6*g.record || bytes % g.record != 0 || u64at(a,56) != bytes ||
+            runs.iter().any(|r| r.lcn.is_none()) { return None; }
+        result = Some((runs, bytes));
+    }
+    None
+}
+
+type Dirs = HashMap<u64, (String, u64)>;
+fn parent_path(mut reference: u64, root: Option<u64>, dirs: &Dirs) -> Option<String> {
+    let mut parts = Vec::new();
+    for _ in 0..=32 {
+        if Some(reference) == root {
+            parts.reverse();
+            return Some(if parts.is_empty() { "/".to_owned() } else { format!("/{}/", parts.join("/")) });
+        }
+        let (name, next) = dirs.get(&reference)?;
+        parts.push(name.as_str());
+        reference = *next;
+    }
+    None
+}
+
+fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut Rows<impl Write>) -> io::Result<()> {
+    let clusters = u64at(b,40)*g.sector/g.cluster;
+    let mut raw = vec![0; g.record as usize];
+    read_at(f, g.mft, &mut raw)?;
+    let first = ntfs::fixup(&raw, g.sector as usize).ok_or_else(invalid)?;
+    let (runs, bytes) = mapping(&first, clusters, &g).ok_or_else(invalid)?;
+    if bytes > 512 << 20 { return Err(limit()); }
+    let mut dirs = Dirs::new();
+    let mut files = Vec::new();
+    let mut root = None;
+    let mut run = 0;
+    let mut skipped = 0;
+    for id in 0..bytes/g.record {
+        let mut pos = id*g.record;
+        let mut filled = 0;
+        while filled < raw.len() {
+            let r = runs.get(run).ok_or_else(invalid)?;
+            let end = (r.vcn+r.clusters)*g.cluster;
+            if pos >= end { run += 1; continue; }
+            let off = r.lcn.ok_or_else(invalid)?*g.cluster + (pos-r.vcn*g.cluster);
+            let n = (end-pos).min((raw.len()-filled) as u64) as usize;
+            read_at(f, off, &mut raw[filled..filled+n])?;
+            pos += n as u64;
+            filled += n;
+        }
+        if !raw.starts_with(b"FILE") { continue; }
+        let Some(rec) = ntfs::fixup(&raw, g.sector as usize) else { skipped += 1; continue; };
+        let seq = u16at(&rec,16) as u64;
+        let reference = id | (seq << 48);
+        if id == 5 {
+            if seq != 0 && u16at(&rec,22)&3 == 3 && u64at(&rec,32)==0 { root = Some(reference); }
+            continue;
+        }
+        if let Some(mut names) = ntfs::directory_names(&rec) {
+            if seq == 0 || names.len()!=1 { continue; }
+            let (name,parent) = names.pop().unwrap();
+            if clean(&name) { dirs.insert(reference,(name,parent)); }
+        } else if let Some(deleted) = ntfs::deleted_record(&rec) {
+            for (name,parent) in deleted.names {
+                if clean(&name) { files.push((id,name,parent)); }
+            }
+        }
+        if dirs.len()+files.len() > 65536 { return Err(limit()); }
+    }
+    for (id,name,parent) in files {
+        let path = parent_path(parent,root,&dirs);
+        rows.emit("NTFS",path.as_deref().unwrap_or("?"),&name,id)?;
+    }
+    if skipped > 0 { eprintln!("Skipped {skipped} invalid FILE records"); }
+    Ok(())
+}
+
+fn scan_exfat(f: &mut (impl Read + Seek), b: &[u8], g: exfat::Geometry, rows: &mut Rows<impl Write>) -> io::Result<()> {
+    let active = (b[106] & 1) as u64;
+    if active >= b[110] as u64 { return Err(invalid()); }
+    let fat = (u32at(b,80)+active*u32at(b,84))*g.sector;
+    let mut pending = vec![(g.root, String::from("/"), 0, false, None::<u64>)];
+    let mut seen = HashSet::new();
+    let mut budget = 64u64 << 20;
+    let mut path_budget = 8usize << 20;
+    while let Some((mut cluster,path,depth,linear,mut remaining)) = pending.pop() {
+        let mut dir = Vec::new();
+        loop {
+            if !seen.insert(cluster) { return Err(invalid()); }
+            let off = g.offset(cluster).ok_or_else(invalid)?;
+            let count = remaining.unwrap_or(g.cluster_bytes).min(g.cluster_bytes);
+            if count == 0 || count%32 != 0 { return Err(invalid()); }
+            budget = budget.checked_sub(count).ok_or_else(limit)?;
+            let start = dir.len();
+            if start + count as usize > 32 << 20 || seen.len() > 65536 { return Err(limit()); }
+            dir.resize(start+count as usize,0);
+            read_at(f,off,&mut dir[start..])?;
+            if let Some(i) = dir[start..].chunks_exact(32).position(|e| e[0]==0) {
+                dir.truncate(start+i*32);
+                break;
+            }
+            if let Some(left) = remaining.as_mut() {
+                *left -= count;
+                if *left == 0 { break; }
+            }
+            if linear { cluster += 1; } else {
+                let mut link = [0;4];
+                read_at(f,fat+4*cluster,&mut link)?;
+                cluster = u32at(&link,0);
+                if cluster == 0xffff_ffff {
+                    if remaining.is_some() { return Err(invalid()); }
+                    break;
+                }
+            }
+        }
+        let mut pos = 0;
+        while pos+32 <= dir.len() {
+            let start = pos;
+            pos += 32;
+            let live = dir[start] == 0x85;
+            if !live && dir[start] != 5 { continue; }
+            let n = dir[start+1] as usize;
+            if !(2..=18).contains(&n) || pos+n*32 > dir.len() { continue; }
+            let directory = dir[start+4]&16 != 0;
+            if live != directory { continue; }
+            let mut set = dir[start..pos+n*32].to_vec();
+            if set.chunks_exact(32).any(|e| (e[0]&128 != 0) != live) { continue; }
+            // The deleted-set parser verifies the checksum with all in-use bits restored.
+            for entry in set.chunks_exact_mut(32) { entry[0] &= 127; }
+            let Some(file) = exfat::deleted_files(&set,&g).pop() else { continue; };
+            pos += n*32;
+            if !clean(&file.name) { continue; }
+            if live {
+                if file.valid_size == 0 || file.valid_size != file.size { return Err(invalid()); }
+                if pending.len() >= 8192 || depth >= 32 { return Err(limit()); }
+                path_budget = path_budget.checked_sub(path.len()+file.name.len()+1).ok_or_else(limit)?;
+                pending.push((file.first_cluster,format!("{path}{}/",file.name),depth+1,
+                    file.contiguous_hint,Some(file.valid_size)));
+            } else {
+                rows.emit("exFAT",&path,&file.name,file.first_cluster)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn scan(image: &[u8], ext: Option<&str>) -> io::Result<String> {
+        let mut out = Vec::new();
+        list(&mut Cursor::new(image), image.len() as u64, ext, &mut out)?;
+        Ok(String::from_utf8(out).unwrap())
+    }
+
+    fn ex_entry(b: &mut [u8], folder: bool, name: &str, cluster: u8) {
+        let live = if folder { 128 } else { 0 };
+        b[0] = 5|live;
+        b[1] = 2;
+        b[4] = if folder { 16 } else { 32 };
+        b[32] = 64|live;
+        b[33] = 3;
+        b[35] = name.encode_utf16().count() as u8;
+        b[41] = 2;
+        b[52] = cluster;
+        b[57] = 2;
+        b[64] = 65|live;
+        for (i,c) in name.encode_utf16().enumerate() {
+            b[66+2*i..68+2*i].copy_from_slice(&c.to_le_bytes());
+        }
+        let mut sum = 0u16;
+        for (j,&v) in b[..96].iter().enumerate() {
+            if j!=2 && j!=3 {
+                sum = sum.rotate_right(1).wrapping_add((if j%32==0 {v|128} else {v}) as u16);
+            }
+        }
+        b[2..4].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    #[test]
+    fn exfat_unicode_nested_filter_and_checksum() {
+        let mut img = vec![0;40*512];
+        img[3..11].copy_from_slice(b"EXFAT   ");
+        img[72]=40; img[80]=24; img[84]=1; img[88]=25; img[92]=15; img[96]=2;
+        img[108]=9; img[110]=1; img[510]=85; img[511]=170;
+        ex_entry(&mut img[25*512..],true,"Зураг",3);
+        ex_entry(&mut img[26*512..],false,"Өвөл.JPG",4);
+        assert!(scan(&img,Some("jpg")).unwrap().contains("exFAT\tJPG\t/Зураг/\tӨвөл.JPG\t4"));
+        assert_eq!(scan(&img,Some("pdf")).unwrap().lines().count(),1);
+        img[26*512+66] ^= 1;
+        assert_eq!(scan(&img,None).unwrap().lines().count(),1);
+        ex_entry(&mut img[25*512..],true,"Зураг",2);
+        assert!(scan(&img,None).is_err());
+    }
+
+    fn record(b: &mut [u8], flags: u8, name: &str, parent: u8) {
+        b[..4].copy_from_slice(b"FILE");
+        b[4]=48; b[6]=2; b[16]=1; b[20]=56; b[22]=flags;
+        b[48]=42; b[510]=42;
+        let a = &mut b[56..];
+        let used = if flags==1 {
+            a[0]=128; a[4]=80; a[8]=1; a[24]=7; a[32]=64;
+            a[41]=16; a[49]=16; a[57]=16;
+            // Two runs of four clusters at LCN 2 and LCN 9.
+            a[64..71].copy_from_slice(&[0x11,4,2,0x11,4,7,0]);
+            80
+        } else {
+            a[0]=48; a[4]=128; a[16]=66+2*name.len() as u8; a[20]=24;
+            a[24]=parent; a[30]=1; a[88]=name.len() as u8;
+            for (i,v) in name.bytes().enumerate() { a[90+i*2]=v; }
+            128
+        };
+        a[used..used+4].fill(255);
+        b[24]=(60+used) as u8;
+    }
+
+    #[test]
+    fn fragmented_mft_reused_parent_and_fixup() {
+        let mut img = vec![0u8;16*512];
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[12]=2; img[13]=1; img[40]=16; img[48]=2; img[64]=1;
+        img[510]=85; img[511]=170;
+        record(&mut img[2*512..],1,"",0);
+        record(&mut img[10*512..],3,".",5);
+        record(&mut img[11*512..],3,"Docs",5);
+        record(&mut img[12*512..],0,"note.TXT",6);
+        assert!(scan(&img,Some("txt")).unwrap().contains("NTFS\tTXT\t/Docs/\tnote.TXT\t7"));
+        img[11*512+16]=2;
+        assert!(scan(&img,None).unwrap().contains("\t?\tnote.TXT"));
+        img[12*512+510]=0;
+        assert_eq!(scan(&img,None).unwrap().lines().count(),1);
+        img[2*512+56+66]=100;
+        assert!(scan(&img,None).is_err());
+    }
+}
