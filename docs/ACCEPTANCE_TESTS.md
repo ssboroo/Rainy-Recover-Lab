@@ -1,0 +1,2 @@
+# Acceptance gates
+All tests initially NOT RUN. Record commit, platform, fixture hashes and results. Require exact hashes for intact fixtures, zero source writes, rejection of same-device destinations, checked offsets, bounded memory, malformed input tests, cancellation/resume, offline portable smoke tests and transparent partial recovery labels. TRIM simulation must distinguish deallocation from physical erase. No release until applicable safety gates pass.
