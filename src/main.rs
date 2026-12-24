@@ -89,9 +89,9 @@ fn main() -> io::Result<()> {
     let size = f.metadata()?.len();
     let mut verifier = BufReader::new(File::open(p)?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
+    let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));
     std::thread::scope(|scope| -> io::Result<()> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, String)>(256);
-        let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));
         let worker_output = &output;
         let worker = scope.spawn(move || -> io::Result<()> {
             while let Ok((offset, kind)) = rx.recv() {
