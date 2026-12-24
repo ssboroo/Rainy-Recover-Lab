@@ -78,3 +78,34 @@ pub fn chain(fat:&[u8],g:&Geometry,start:u64,limit:usize)->(Vec<u64>,ChainEnd){
  #[test]fn bounded(){assert_eq!(chain(&table(5),&g(),2,1),(vec![2],ChainEnd::Limit));}
  #[test]fn bad(){assert_eq!(chain(&table(0x0ffffff7),&g(),2,8),(vec![2,5],ChainEnd::Bad));}
 }
+
+ /// Copy a complete supplied chain from a volume image to a caller-owned sink.
+ /// Caller must independently verify ownership and destination isolation.
+ pub fn copy_chain(r:&mut(impl std::io::Read+std::io::Seek),w:&mut impl std::io::Write,g:&Geometry,nodes:&[u64],end:ChainEnd,size:u64,image_len:u64)->std::io::Result<()>{
+ use std::io::{Error,ErrorKind,SeekFrom};
+ let bad=||Error::new(ErrorKind::InvalidData,"invalid or incomplete cluster chain");
+ let unit=g.sector.checked_mul(g.cluster_sectors).filter(|v|*v>0).ok_or_else(bad)?;
+ let needed=size/unit+u64::from(size%unit!=0);
+ if end!=ChainEnd::End||needed!=nodes.len() as u64||nodes.len()>65536{return Err(bad());}
+ let mut seen=std::collections::BTreeSet::new();
+ let mut left=size;
+ for &n in nodes{
+ let offset=g.cluster_offset(n).ok_or_else(bad)?;
+ if !seen.insert(n)||offset.checked_add(left.min(unit)).filter(|v|*v<=image_len).is_none(){return Err(bad());}
+ left-=left.min(unit);
+ }
+ let mut buf=[0u8;8192];left=size;
+ for &n in nodes{
+ r.seek(SeekFrom::Start(g.cluster_offset(n).ok_or_else(bad)?))?;
+ let mut remaining=left.min(unit);left-=remaining;
+ while remaining>0{let count=remaining.min(buf.len() as u64) as usize;r.read_exact(&mut buf[..count])?;w.write_all(&buf[..count])?;remaining-=count as u64;}
+ }
+ w.flush()
+ }
+ #[cfg(test)]mod copy_tests{
+ use super::*;use std::io::Cursor;
+ fn g()->Geometry{Geometry{sector:512,cluster_sectors:1,fat_start:0,data_start:0,clusters:10,root:2}}
+ #[test]fn fragmented_copy(){let mut b=vec![0;2048];b[..512].fill(1);b[1536..].fill(2);let mut out=Vec::new();copy_chain(&mut Cursor::new(b),&mut out,&g(),&[2,5],ChainEnd::End,520,2048).unwrap();assert_eq!(out.len(),520);assert_eq!(&out[512..],&[2;8]);}
+ #[test]fn rejects_incomplete(){let mut out=Vec::new();assert!(copy_chain(&mut Cursor::new(vec![0;512]),&mut out,&g(),&[2],ChainEnd::Free,100,512).is_err());assert!(out.is_empty());}
+ #[test]fn rejects_duplicate(){let mut out=Vec::new();assert!(copy_chain(&mut Cursor::new(vec![0;1024]),&mut out,&g(),&[2,2],ChainEnd::End,600,1024).is_err());assert!(out.is_empty());}
+ }
