@@ -1,16 +1,12 @@
-#[cfg(test)]
 mod zip_carve;
 
-#[cfg(test)]
 mod jpeg_carve;
 
-#[cfg(test)]
 mod png_carve;
 
-#[cfg(test)]
 mod validate;
 
-use std::{env, fs::File, io::{self, Read, Write}, path::Path};
+use std::{env, fs::File, io::{self, Read, Write, Seek, SeekFrom, BufReader}, path::Path};
 
 const SIGS: &[(&str, &[u8])] = &[
     ("JPEG", b"\xff\xd8\xff"),
@@ -60,6 +56,28 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
     Ok(())
 }
 
+// Bound per-candidate work; larger candidates remain unverified.
+const VERIFY_LIMIT: u64 = 16 * 1024 * 1024;
+fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &str) -> io::Result<(&'static str, u64)> {
+    let remaining = size.checked_sub(offset).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,"offset outside image"))?;
+    r.seek(SeekFrom::Start(offset))?;
+    let header = validate::inspect(&mut *r, kind)?;
+    if matches!(header, validate::Evidence::Invalid | validate::Evidence::Truncated) { return Ok((header.label(),0)); }
+    let limit = remaining.min(VERIFY_LIMIT);
+    r.seek(SeekFrom::Start(offset))?;
+    let result = match kind {
+        "PNG" => png_carve::extent(&mut *r,limit),
+        "JPEG" => jpeg_carve::extent(&mut *r,limit),
+        "ZIP" => zip_carve::extent(r,offset,limit),
+        _ => return Ok((header.label(),0)),
+    };
+    match result {
+        Ok(n) => Ok(("extent-checked",n)),
+        Err(e) if matches!(e.kind(),io::ErrorKind::InvalidData|io::ErrorKind::UnexpectedEof) => Ok(("extent-unverified",0)),
+        Err(e) => Err(e),
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "usage: rainy-recover IMAGE"))?;
@@ -68,9 +86,18 @@ fn main() -> io::Result<()> {
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
     let f = File::open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
-    eprintln!("Signature candidates only; not validated or recovered files.");
+    let size = f.metadata()?.len();
+    let mut verifier = BufReader::new(File::open(p)?);
+    eprintln!("Live candidates; extent checks do not establish decodability.");
     let mut out = io::BufWriter::new(io::stdout().lock());
-    scan(f, |offset, kind| writeln!(out, "{offset}\t{kind}"))?;
+    scan(f, |offset, kind| {
+        writeln!(out, "found\t{offset}\t{kind}")?;
+        out.flush()?;
+        let (status, length) = inspect_candidate(&mut verifier, size, offset, kind)?;
+        writeln!(out, "checked\t{offset}\t{kind}\t{status}\t{length}")?;
+        out.flush()
+    })?;
+    writeln!(out, "complete")?;
     out.flush()
 }
 
@@ -94,6 +121,15 @@ mod tests {
         expected.sort();
         assert_eq!(hits(&data[..]), expected);
         assert_eq!(hits(OneByte(&data)), expected);
+    }
+    #[test] fn candidate_header_status() {
+        let mut r=io::Cursor::new(b"abc%PDF-1.7");
+        assert_eq!(inspect_candidate(&mut r,11,3,"PDF").unwrap(),("plausible-header",0));
+        assert!(inspect_candidate(&mut r,11,12,"PDF").is_err());
+    }
+    #[test] fn candidate_false_jpeg() {
+        let mut r=io::Cursor::new([255,216,255,217]);
+        assert_eq!(inspect_candidate(&mut r,4,0,"JPEG").unwrap(),("extent-unverified",0));
     }
     #[test] fn empty() { assert!(hits(&b""[..]).is_empty()); }
     #[test] fn truncated() { assert!(hits(&b"%PDF"[..]).is_empty()); }
