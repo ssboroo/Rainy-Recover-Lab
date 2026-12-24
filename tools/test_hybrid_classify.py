@@ -1,5 +1,5 @@
 import unittest
-from hybrid_classify import classify
+from hybrid_classify import classify, suggest_route
 
 def evidence(*ids):
     return {"files":[{"errors":"","matches":[{"ns":"pronom","id":i} for i in ids]}]}
@@ -21,6 +21,23 @@ class HybridTests(unittest.TestCase):
     def test_multiple_files(self):
         with self.assertRaises(ValueError):
             classify("",{"files":[{},{}]})
+
+class RouteTests(unittest.TestCase):
+    def route(self, native, *mimes):
+        ext = {"files":[{"errors":"","matches":[{"ns":"pronom","id":"fmt/18","mime":m} for m in mimes]}]}
+        return suggest_route(classify(native, ext), ext)
+    def test_agreed_png(self):
+        self.assertEqual(self.route("native-candidate\tfmt/18","image/png")["extension"],"png")
+    def test_conflicting_mime(self):
+        self.assertEqual(self.route("native-candidate\tfmt/18","image/png","image/jpeg")["extension"],"bin")
+    def test_single_engine(self):
+        self.assertIsNone(self.route("","image/png")["diagnostic"])
+    def test_unknown_mime(self):
+        self.assertEqual(self.route("native-candidate\tfmt/18","application/unknown")["extension"],"bin")
+    def test_conflicting_puid(self):
+        self.assertIsNone(self.route("native-candidate\tfmt/19","image/png")["diagnostic"])
+    def test_missing_mime(self):
+        self.assertEqual(self.route("native-candidate\tfmt/18",None)["extension"],"bin")
 
 if __name__ == "__main__":
     unittest.main()
