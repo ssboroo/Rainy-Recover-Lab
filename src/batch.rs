@@ -1,7 +1,7 @@
 use std::{collections::HashSet,fs::File,io::{self,Read,Write}};
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput,"expected 1-4096 distinct JPEG/PNG/ZIP decimal offsets")
+    io::Error::new(io::ErrorKind::InvalidInput,"expected 1-4096 distinct supported decimal offsets")
 }
 
 fn parse(input:impl Read, size:u64) -> io::Result<Vec<(String,u64)>> {
@@ -14,7 +14,7 @@ fn parse(input:impl Read, size:u64) -> io::Result<Vec<(String,u64)>> {
         let mut fields=line.split_ascii_whitespace();
         let kind=fields.next().ok_or_else(invalid)?;
         let offset=fields.next().and_then(|v|v.parse::<u64>().ok()).ok_or_else(invalid)?;
-        if fields.next().is_some() || !matches!(kind,"JPEG"|"PNG"|"ZIP")
+        if fields.next().is_some() || !super::exportable(kind)
             || offset>=size || !seen.insert(offset) || selections.len()>=4096 {
             return Err(invalid());
         }

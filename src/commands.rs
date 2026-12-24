@@ -12,7 +12,7 @@ pub const HELP: &str = "rainy-recover IMAGE
   --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
   --fat32-deleted VOLUME_IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
-  --export JPEG|PNG|ZIP OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)\n  --verify JPEG|PNG|ZIP OFFSET IMAGE
+  --export JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)\n  --verify JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET IMAGE
   --preview-hex|--preview-text|--preview-image-info IMAGE OFFSET LENGTH
   --diagnose png|pdf|sqlite|video|zip FILE
   --repair-preview jpeg|png FILE
@@ -71,7 +71,7 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
             let kind = kind.to_str().ok_or_else(usage)?;
             let drive = drive.to_str().ok_or_else(usage)?;
             let offset = offset.to_str().and_then(|n| n.parse().ok()).ok_or_else(usage)?;
-            if !matches!(kind, "JPEG" | "PNG" | "ZIP") || drive.len() != 2
+            if !super::exportable(kind) || drive.len() != 2
                 || !drive.as_bytes()[0].is_ascii_alphabetic() || !drive.ends_with(':') {
                 return Err(usage());
             }
@@ -79,7 +79,7 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
         }
         [cmd, kind, offset] if cmd == "--verify" => {
             let kind = kind.to_str().ok_or_else(usage)?;
-            if !matches!(kind, "JPEG" | "PNG" | "ZIP") { return Err(usage()); }
+            if !super::exportable(kind) { return Err(usage()); }
             let n = offset.to_str().and_then(|s| s.parse().ok()).ok_or_else(usage)?;
             Action::Verify(kind, n)
         }

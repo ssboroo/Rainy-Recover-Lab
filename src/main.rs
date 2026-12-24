@@ -1,4 +1,8 @@
 mod commands;
+mod riff;
+fn exportable(kind:&str)->bool {
+    matches!(kind,"JPEG"|"PNG"|"ZIP"|"WAV"|"WEBP"|"AVI")
+}
 mod media;
 mod batch;
 mod large_scan;
@@ -278,6 +282,7 @@ fn inspect_with_budget(r: &mut (impl Read + Seek), size: u64, offset: u64, kind:
         "PNG" => png_carve::extent(&mut *r,limit),
         "JPEG" => jpeg_carve::extent(&mut *r,limit),
         "ZIP" => zip_carve::extent(r,offset,limit),
+        "WAV" | "WEBP" | "AVI" => riff::extent(r,offset,limit,kind),
         _ => return Ok((header.label(),0)),
     };
     match result {
