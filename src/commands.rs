@@ -2,6 +2,9 @@ use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, recovery};
 use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
 
 pub const HELP: &str = "rainy-recover IMAGE
+  --scan-large IMAGE
+  --scan-range START LENGTH IMAGE
+  --resume TOKEN IMAGE
   --geometry VOLUME_IMAGE
   --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
   --fat32-deleted VOLUME_IMAGE

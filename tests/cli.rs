@@ -15,6 +15,13 @@ fn read_only_commands() {
     let pdf = b"%PDF-1.7\n%%EOF";
     fs::write(&path, pdf).unwrap();
     assert!(ok(&[]).contains("found\t0\tPDF"));
+    let large = ok(&["--scan-large"]);
+    let token = large.lines().next().unwrap().split('\t').last().unwrap();
+    assert_eq!(ok(&["--resume", token]), large);
+    assert!(ok(&["--scan-range","0","1"]).contains("found\t0\tPDF"));
+    assert!(!ok(&["--scan-range","1","5"]).contains("\tPDF"));
+    assert!(!run(&["--scan-range","0","0"]).status.success());
+    assert!(!run(&["--resume","bad"]).status.success());
     assert!(ok(&["--diagnose", "pdf"]).contains("eof=true"));
     let preview = |offset: &str| Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
         .arg("--preview-text").arg(&path).args([offset, "3"]).output().unwrap();
@@ -27,6 +34,7 @@ fn read_only_commands() {
     for i in [0, 4, 32] { volume[1024 + i] = 1; }
     volume[1080..1082].copy_from_slice(&[0x53, 0xef]);
     fs::write(&path, volume).unwrap();
+    assert!(!run(&["--resume",token]).status.success());
     assert!(ok(&["--geometry"]).contains("ext4 Some"));
     let jpg = [0u8,255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217];
     fs::write(&path, jpg).unwrap();

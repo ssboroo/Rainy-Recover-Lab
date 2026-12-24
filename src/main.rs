@@ -1,4 +1,5 @@
 mod commands;
+mod large_scan;
 mod export;
 mod fat_index;
 mod volume_index;
@@ -226,6 +227,15 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
         };
         if n == 0 { break; }
         let end = carry + n;
+        // Include carry in the test: a nonzero prefix may end in this chunk.
+        // No registered signature or offset rule consists entirely of zeroes.
+        if buf[..end].chunks_exact(8).all(|v| v == [0; 8])
+            && buf[end - end % 8..end].iter().all(|&b| b == 0) {
+            carry = end.min(OVERLAP);
+            base = base.checked_add((end-carry) as u64)
+                .ok_or_else(|| io::Error::other("offset overflow"))?;
+            continue;
+        }
         for i in 0..end {
             for &(name, sig) in &buckets[buf[i] as usize] {
                 if i + sig.len() > carry && buf[i..end].starts_with(sig) {
@@ -576,19 +586,23 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     let (path, options) = rest.split_last().ok_or_else(commands::usage)?;
-    let action = commands::parse(options)?;
+    let large = large_scan::parse(options)?;
+    let action = if large.is_none() { commands::parse(options)? } else { None };
     let p = Path::new(path);
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
-    if matches!(&action, Some(commands::Action::Export(..))) {
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..))) {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1); // deny concurrent write/delete during verification and copy
     }
     let f = options.open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
     let size = f.metadata()?.len();
+    if let Some(plan) = large {
+        return large_scan::run(f, p, plan);
+    }
     if let Some(action) = action {
         return commands::run(action, f, size, &mut io::stdout().lock());
     }

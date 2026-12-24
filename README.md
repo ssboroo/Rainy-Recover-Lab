@@ -39,3 +39,16 @@ The optional filter is a case-insensitive ASCII extension without a dot. Output 
 Run `rainy-recover --export JPEG 4096 E: backup.img` with the **decimal** offset from a scan result and a separate writable destination drive. The command accepts contiguous JPEG, PNG and classic ZIP candidates up to 4 GiB. Automatic scans still limit work to 16 MiB per hit. For a larger hit reported as extent-unverified, use --verify first. A failed check may also indicate damaged or unsupported data. The export command denies concurrent Windows writers, checks the candidate, streams it to a new file in the destination root in 64 KiB blocks, syncs it, compares all bytes with the source and rechecks the destination boundaries before publishing (for example, `Rainy-0000000000001000.jpeg`). Never supply directory-entry offsets, record IDs or cluster numbers as file offsets.
 
 The tool requires distinct Windows disk numbers for single-extent volumes and a supported storage bus. Unknown mappings, unsupported platforms, denied metadata queries and existing filenames fail closed. Keep devices connected. Use independent local disks without storage virtualization or shared backing. Interrupted writes may leave a .partial file. Filename and directory reconstruction, fragmented export and guarantees of decodability are outside this command. Do not open untrusted output automatically. Real hardware acceptance testing is pending.
+
+## Large disk images (including 8 TB)
+
+Use a regular, unchanged image of an authorized disk. No direct physical drive access.
+These commands discover signature starts sequentially without seeking to check every hit:
+
+- `rainy-recover --scan-large backup.img` scans the full image.
+- `rainy-recover --scan-range 7998926258176 1073741824 backup.img` scans the last GiB of an exactly 8,000,000,000,000-byte image. Ranges are decimal byte start and length. Up to 15 extra bytes are read to complete signatures starting within the range.
+- `rainy-recover --resume TOKEN backup.img` continues to the original exclusive end. Copy TOKEN from the last complete checkpoint line, or the begin line of an interrupted segment. No automatic session file is created.
+
+Output is TSV. Retain found rows only after the corresponding checkpoint or complete line. Discard uncommitted rows before restarting. Save output only on a separate safe disk. Each segment covers at most 256 MiB. A failed read stops the scan without committing that segment. Resume checks path hash, size and modification time, not file contents. Use the same binary and immutable image. No bad sectors are filled or skipped.
+
+Use --verify on individual JPEG, PNG or ZIP offsets before export. Image capacity and individual candidate limits differ. The 4 GiB candidate limit remains. Synthetic tests exercise the end of 8 TB and 8 TiB images, not full physical media.
