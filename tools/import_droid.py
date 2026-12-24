@@ -36,7 +36,7 @@ def convert(root):
             if len(vals) != 1:
                 break
             h = "".join((vals[0].text or "").split()).upper()
-            if not re.fullmatch(r"(?:[0-9A-F]{2}|\?\?){4,128}", h) or sum(h[i:i+2] != "??" for i in range(0,len(h),2)) < 4:
+            if not re.fullmatch(r"(?:[0-9A-F?]{2}){4,128}", h) or sum(ch != "?" for ch in h) < 8:
                 break
             try:
                 offset = int(sub.get("SubSeqMinOffset", "0"))
