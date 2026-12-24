@@ -141,6 +141,34 @@ const SIGS: &[(&str, &[u8])] = &[
     ("LIT", b"\x49\x54\x4f\x4c\x49\x54\x4c\x53"),
     ("ONE-NOTE", b"\xe4\x52\x5c\x7b\x8c\xd8\xa7\x4d\xae\xb1\x53\x78\xd0\x29"),
 ];
+
+const OFFSET_RULES: &[(&str, usize, &[u8], usize, &[u8])] = &[
+ ("WAV",0,b"RIFF",8,b"WAVE"),("AVI",0,b"RIFF",8,b"AVI "),
+ ("WEBP",0,b"RIFF",8,b"WEBP"),("ANI",0,b"RIFF",8,b"ACON"),
+ ("AIFF",0,b"FORM",8,b"AIFF"),("AIFC",0,b"FORM",8,b"AIFC"),
+ ("IFF-ILBM",0,b"FORM",8,b"ILBM"),("IFF-8SVX",0,b"FORM",8,b"8SVX"),
+ ("RF64-WAV",0,b"RF64",8,b"WAVE"),
+ ("MP4-ISOM",4,b"ftyp",8,b"isom"),("MP4-MP42",4,b"ftyp",8,b"mp42"),
+ ("MP4-MP41",4,b"ftyp",8,b"mp41"),("MOV",4,b"ftyp",8,b"qt  "),
+ ("M4A",4,b"ftyp",8,b"M4A "),("M4V",4,b"ftyp",8,b"M4V "),
+ ("HEIC",4,b"ftyp",8,b"heic"),("HEIX",4,b"ftyp",8,b"heix"),
+ ("AVIF",4,b"ftyp",8,b"avif"),("AVIF-SEQUENCE",4,b"ftyp",8,b"avis"),
+ ("3GP",4,b"ftyp",8,b"3gp4"),("3G2",4,b"ftyp",8,b"3g2a"),
+ ("CR3",4,b"ftyp",8,b"crx "),("JP2-BRAND",4,b"ftyp",8,b"jp2 "),
+];
+fn offset_matches(b:&[u8])->impl Iterator<Item=&'static str>+'_ {
+ OFFSET_RULES.iter().filter_map(move |&(name,a,x,c,y)|{
+ if b.get(a..a+x.len())==Some(x)&&b.get(c..c+y.len())==Some(y){Some(name)}else{None}
+ })
+}
+#[cfg(test)]mod offset_tests{
+ use super::*;
+ #[test]fn riff(){assert_eq!(offset_matches(b"RIFF1234WEBP").collect::<Vec<_>>(),vec!["WEBP"]);}
+ #[test]fn brand(){assert_eq!(offset_matches(b"1234ftypavif").collect::<Vec<_>>(),vec!["AVIF"]);}
+ #[test]fn truncated(){assert_eq!(offset_matches(b"RIFF1234").count(),0);}
+ #[test]fn wrong_container(){assert_eq!(offset_matches(b"XXXX1234WAVE").count(),0);}
+}
+
 const CHUNK: usize = 1024 * 1024;
 const OVERLAP: usize = 15;
 
@@ -162,6 +190,13 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
                 if i + sig.len() > carry && buf[i..end].starts_with(sig) {
                     let offset = base.checked_add(i as u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "offset overflow"))?;
                     emit(offset, name)?;
+                }
+            }
+        }
+        for i in 0..end {
+            if i+12>carry && i+12<=end && (matches!(buf[i], b'R'|b'F') || &buf[i+4..i+8]==b"ftyp") {
+                for name in offset_matches(&buf[i..i+12]) {
+                    emit(base.checked_add(i as u64).ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"offset overflow"))?,name)?;
                 }
             }
         }
