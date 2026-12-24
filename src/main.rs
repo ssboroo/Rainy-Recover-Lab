@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod recovery;
+
+#[cfg(test)]
 mod catalog;
 
 #[cfg(test)]
