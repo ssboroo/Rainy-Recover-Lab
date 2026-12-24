@@ -20,3 +20,29 @@ pub fn parse(s:&[u8],image_len:u64)->Option<Geometry>{
  #[test]fn truncated(){assert!(parse(&sb(),4096).is_none());}
  #[test]fn invalid_shift(){let mut b=sb();b[24]=255;assert!(parse(&b,409600).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct DeletedInode{pub size:u64,pub deletion_time:u32,pub flags:u32,pub extent_root:[u8;60]}
+/// Inspect a supplied inode. Caller must verify inode bitmap and checksum.
+pub fn deleted_inode(b:&[u8])->Option<DeletedInode>{
+ if b.len()<128||b.len()>65536{return None;}
+ let mode=u16::from_le_bytes(b[..2].try_into().ok()?);
+ let links=u16::from_le_bytes(b[26..28].try_into().ok()?);
+ let deletion_time=u32::from_le_bytes(b[20..24].try_into().ok()?);
+ if mode&0xf000!=0x8000||links!=0||deletion_time==0{return None;}
+ let size=u32::from_le_bytes(b[4..8].try_into().ok()?) as u64|((u32::from_le_bytes(b[108..112].try_into().ok()?) as u64)<<32);
+ let flags=u32::from_le_bytes(b[32..36].try_into().ok()?);
+ // Extent-based, non-encrypted, non-inline, non-compressed candidates only.
+ if flags&0x80000==0||flags&(0x4|0x800|0x10000000)!=0{return None;}
+ let extent_root:[u8;60]=b[40..100].try_into().ok()?;
+ if extent_root[..2]!=[0x0a,0xf3]{return None;}
+ Some(DeletedInode{size,deletion_time,flags,extent_root})
+}
+#[cfg(test)]mod inode_tests{
+ use super::*;
+ fn inode()->[u8;128]{let mut b=[0;128];b[1]=0x80;b[4]=42;b[20]=1;b[34]=8;b[40]=10;b[41]=0xf3;b}
+ #[test]fn deleted(){assert_eq!(deleted_inode(&inode()).unwrap().size,42);}
+ #[test]fn linked(){let mut b=inode();b[26]=1;assert!(deleted_inode(&b).is_none());}
+ #[test]fn encrypted(){let mut b=inode();b[33]=8;assert!(deleted_inode(&b).is_none());}
+ #[test]fn truncated(){assert!(deleted_inode(&[0;64]).is_none());}
+}
