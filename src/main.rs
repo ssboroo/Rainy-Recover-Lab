@@ -304,6 +304,48 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
     }
 }
 
+
+ // Bounded, offline subtype recognition from ZIP local entry names.
+ // Names are evidence only, not proof of valid package contents.
+ fn zip_subtypes(b:&[u8])->Vec<&'static str>{
+ let mut p=0usize;let mut names=std::collections::BTreeSet::new();
+ for _ in 0..4096{
+ let Some(h)=b.get(p..p+30)else{break;};
+ if &h[..4]!=b"PK\x03\x04"{break;}
+ let flags=u16::from_le_bytes([h[6],h[7]]);
+ if flags&9!=0{break;}
+ let size=u32::from_le_bytes(h[18..22].try_into().unwrap()) as usize;
+ let n=u16::from_le_bytes([h[26],h[27]]) as usize;
+ let extra=u16::from_le_bytes([h[28],h[29]]) as usize;
+ let Some(name)=b.get(p+30..p+30+n)else{break;};
+ if n<=4096{names.insert(name);}
+ let Some(next)=(p+30+n+extra).checked_add(size)else{break;};
+ if next>b.len(){break;}p=next;
+ }
+ let rules:&[(&str,&[&[u8]])]=&[
+ ("DOCX",&[b"[Content_Types].xml",b"word/document.xml"]),
+ ("XLSX",&[b"[Content_Types].xml",b"xl/workbook.xml"]),
+ ("PPTX",&[b"[Content_Types].xml",b"ppt/presentation.xml"]),
+ ("EPUB",&[b"mimetype",b"META-INF/container.xml"]),
+ ("APK",&[b"AndroidManifest.xml",b"classes.dex"]),
+ ("JAR",&[b"META-INF/MANIFEST.MF"]),
+ ("AAB",&[b"BundleConfig.pb",b"base/manifest/AndroidManifest.xml"]),
+ ("KRA",&[b"maindoc.xml",b"mergedimage.png"]),
+ ("ORA",&[b"stack.xml",b"mergedimage.png"]),
+ ("USDZ-CANDIDATE",&[b"default.usd"]),
+ ("ODF-CANDIDATE",&[b"content.xml",b"META-INF/manifest.xml"]),
+ ("XPS-CANDIDATE",&[b"[Content_Types].xml",b"FixedDocumentSequence.fdseq"]),
+ ];
+ rules.iter().filter_map(|(kind,required)|if required.iter().all(|n|names.contains(n)){Some(*kind)}else{None}).collect()
+ }
+ #[cfg(test)]mod subtype_tests{
+ use super::*;
+ fn entry(name:&[u8])->Vec<u8>{let mut b=vec![0;30];b[..4].copy_from_slice(b"PK\x03\x04");b[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());b.extend_from_slice(name);b}
+ #[test]fn docx(){let mut b=entry(b"[Content_Types].xml");b.extend(entry(b"word/document.xml"));assert_eq!(zip_subtypes(&b),vec!["DOCX"]);}
+ #[test]fn partial(){assert!(zip_subtypes(&entry(b"word/document.xml")).is_empty());}
+ #[test]fn apk(){let mut b=entry(b"AndroidManifest.xml");b.extend(entry(b"classes.dex"));assert_eq!(zip_subtypes(&b),vec!["APK"]);}
+ }
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let path = args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "usage: rainy-recover IMAGE"))?;
@@ -324,6 +366,11 @@ fn main() -> io::Result<()> {
                 let (status, length) = inspect_candidate(&mut verifier, size, offset, &kind)?;
                 let mut out = worker_output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
                 writeln!(out, "checked\t{offset}\t{kind}\t{status}\t{length}")?;
+                if kind=="ZIP" && status=="extent-checked" && length<=VERIFY_LIMIT {
+                    verifier.seek(SeekFrom::Start(offset))?;
+                    let mut package=vec![0;length as usize];verifier.read_exact(&mut package)?;
+                    for subtype in zip_subtypes(&package){writeln!(out,"subtype\t{offset}\t{subtype}\tname-evidence")?;}
+                }
                 out.flush()?;
             }
             Ok(())
