@@ -89,16 +89,35 @@ fn main() -> io::Result<()> {
     let size = f.metadata()?.len();
     let mut verifier = BufReader::new(File::open(p)?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    scan(f, |offset, kind| {
-        writeln!(out, "found\t{offset}\t{kind}")?;
-        out.flush()?;
-        let (status, length) = inspect_candidate(&mut verifier, size, offset, kind)?;
-        writeln!(out, "checked\t{offset}\t{kind}\t{status}\t{length}")?;
+    std::thread::scope(|scope| -> io::Result<()> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, String)>(256);
+        let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));
+        let worker_output = &output;
+        let worker = scope.spawn(move || -> io::Result<()> {
+            while let Ok((offset, kind)) = rx.recv() {
+                let (status, length) = inspect_candidate(&mut verifier, size, offset, &kind)?;
+                let mut out = worker_output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
+                writeln!(out, "checked\t{offset}\t{kind}\t{status}\t{length}")?;
+                out.flush()?;
+            }
+            Ok(())
+        });
+        let scanned = scan(f, |offset, kind| {
+            {
+                let mut out = output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
+                writeln!(out, "found\t{offset}\t{kind}")?;
+                out.flush()?;
+            }
+            tx.send((offset, kind.to_owned())).map_err(|_| io::Error::other("validation worker stopped"))
+        });
+        drop(tx);
+        let checked = worker.join().map_err(|_| io::Error::other("validation worker panicked"))?;
+        checked?;
+        scanned?;
+        let mut out = output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
+        writeln!(out, "complete")?;
         out.flush()
-    })?;
-    writeln!(out, "complete")?;
-    out.flush()
+    })
 }
 
 #[cfg(test)]
