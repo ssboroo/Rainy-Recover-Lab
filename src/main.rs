@@ -479,15 +479,19 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn preview_file(path:&Path,offset:u64,length:u64)->io::Result<()> {
+fn preview_file(path:&Path,offset:u64,length:u64,text_mode:bool)->io::Result<()> {
     if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
     let mut file=File::open(path)?;
     let size=file.metadata()?.len();
     let p=preview::read_range(&mut file,size,offset,length,4096)?;
+    if text_mode {
+        println!("{}",preview::safe_text(&p).chars().map(|c|if matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {'\u{fffd}'} else {c}).collect::<String>());
+    } else {
     for (i,chunk) in p.bytes.chunks(16).enumerate(){
         print!("{:016x}  ",offset+i as u64*16);
         for b in chunk {print!("{:02x} ",b);}
         println!();
+    }
     }
     println!("preview_bytes={} truncated={}",p.bytes.len(),p.truncated);
     Ok(())
@@ -495,14 +499,14 @@ fn preview_file(path:&Path,offset:u64,length:u64)->io::Result<()> {
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--preview-hex")){
-        args.next();
-        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --preview-hex IMAGE OFFSET LENGTH");
+    if matches!(env::args().nth(1).as_deref(),Some("--preview-hex" | "--preview-text")){
+        let text_mode=args.next().as_deref()==Some(std::ffi::OsStr::new("--preview-text"));
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --preview-hex|--preview-text IMAGE OFFSET LENGTH");
         let path=args.next().ok_or_else(bad)?;
         let offset=args.next().and_then(|s|s.to_str()?.parse::<u64>().ok()).ok_or_else(bad)?;
         let length=args.next().and_then(|s|s.to_str()?.parse::<u64>().ok()).ok_or_else(bad)?;
         if args.next().is_some(){return Err(bad());}
-        return preview_file(Path::new(&path),offset,length);
+        return preview_file(Path::new(&path),offset,length,text_mode);
     }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--repair-preview")){
         args.next();
