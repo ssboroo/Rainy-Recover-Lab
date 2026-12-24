@@ -36,14 +36,28 @@ def convert(root):
             if len(vals) != 1:
                 break
             h = "".join((vals[0].text or "").split()).upper()
-            if not re.fullmatch(r"(?:[0-9A-F?]{2}){4,128}", h) or sum(ch != "?" for ch in h) < 8:
+            tokens = re.findall(r"\[[0-9A-F]{2}:[0-9A-F]{2}\]|[0-9A-F?]{2}", h)
+            if "".join(tokens) != h or not 4 <= len(tokens) <= 128:
+                break
+            fixed = 0
+            valid = True
+            for token in tokens:
+                if token.startswith("["):
+                    lo, hi = int(token[1:3], 16), int(token[4:6], 16)
+                    if lo > hi:
+                        valid = False
+                        break
+                    fixed += 8 if lo == hi else 0
+                else:
+                    fixed += 4 * sum(ch != "?" for ch in token)
+            if not valid or fixed < 32:
                 break
             try:
                 offset = int(sub.get("SubSeqMinOffset", "0"))
                 maximum = int(sub.get("SubSeqMaxOffset", "0"))
             except ValueError:
                 break
-            if offset < 0 or maximum < offset or maximum-offset > 256 or maximum + len(h)//2 > 65536:
+            if offset < 0 or maximum < offset or maximum-offset > 256 or maximum + len(tokens) > 65536:
                 break
             position = str(offset) if offset == maximum else f"{offset}..{maximum}"
             if seq.get("Reference") == "EOFoffset":
