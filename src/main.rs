@@ -453,8 +453,32 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
+    if !path.is_file() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular file required"));}
+    let mut file=File::open(path)?;
+    let length=file.metadata()?.len();
+    if length>32*1024*1024 {return Err(io::Error::new(io::ErrorKind::InvalidInput,"diagnostic size limit"));}
+    match kind {
+        "pdf"=>{let mut b=Vec::new();file.take(32*1024*1024+1).read_to_end(&mut b)?;
+            let r=pdf_repair::inspect(&b).ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"invalid PDF"))?;
+            println!("header={} eof={} classic_xref={}",r.header,r.eof,r.classic_xref_target);}
+        "sqlite"=>{let r=sqlite_repair::inspect(file,length)?;println!("page_size={} complete_pages={} trailing_bytes={}",r.page_size,r.complete_pages,r.trailing_bytes);}
+        "video"=>{let r=video_repair::inspect(&mut file,length,65536)?;println!("atoms={} incomplete={}",r.len(),r.iter().filter(|a|!a.complete).count());}
+        "png"=>{let r=png_repair::diagnose(file,length,65536)?;println!("chunks={} bad_crc={}",r.len(),r.iter().filter(|a|!a.crc_ok).count());}
+        _=>return Err(io::Error::new(io::ErrorKind::InvalidInput,"unsupported diagnostic")),
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--diagnose")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --diagnose png|pdf|sqlite|video FILE");
+        let kind=args.next().ok_or_else(bad)?;let path=args.next().ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        return diagnose_file(kind.to_str().ok_or_else(bad)?,Path::new(&path));
+    }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--diagnose")){
         args.next();
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --diagnose png|pdf|sqlite|video FILE");
