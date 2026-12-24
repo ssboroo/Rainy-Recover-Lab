@@ -1,4 +1,4 @@
-# Source: The National Archives (UK), DROID V125; bounded BOF/EOF subset; candidate evidence
+# Source: The National Archives (UK), DROID V125; bounded BOF/EOF, nibble and range subset; candidate evidence
 fmt/1000@1363	0	5A5854617065211A01
 fmt/1001@1364	0	762F310102
 fmt/1003@1358	0	4E52524430303032
