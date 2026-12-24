@@ -479,6 +479,24 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn image_info(path:&Path,offset:u64,length:u64)->io::Result<()> {
+    if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
+    let mut file=File::open(path)?;
+    let size=file.metadata()?.len();
+    let p=preview::read_range(&mut file,size,offset,length,33)?;
+    let b=&p.bytes;
+    let info=if b.len()>=33 && b.starts_with(b"\x89PNG\r\n\x1a\n") && b[8..12]==[0,0,0,13] && &b[12..16]==b"IHDR" {
+        Some(("PNG",u32::from_be_bytes(b[16..20].try_into().unwrap()),u32::from_be_bytes(b[20..24].try_into().unwrap())))
+    } else if b.len()>=13 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
+        Some(("GIF",u16::from_le_bytes([b[6],b[7]]) as u32,u16::from_le_bytes([b[8],b[9]]) as u32))
+    } else {None};
+    match info {
+        Some((kind,w,h)) if w>0 && h>0 => println!("format={} width={} height={} assessment=header-only",kind,w,h),
+        _=>println!("assessment=unknown-or-invalid-header"),
+    }
+    Ok(())
+}
+
 fn preview_file(path:&Path,offset:u64,length:u64,text_mode:bool)->io::Result<()> {
     if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
     let mut file=File::open(path)?;
@@ -499,7 +517,16 @@ fn preview_file(path:&Path,offset:u64,length:u64,text_mode:bool)->io::Result<()>
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    if matches!(env::args().nth(1).as_deref(),Some("--preview-hex" | "--preview-text")){
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--preview-image-info")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --preview-image-info IMAGE OFFSET LENGTH");
+        let path=args.next().ok_or_else(bad)?;
+        let offset=args.next().and_then(|s|s.to_str()?.parse::<u64>().ok()).ok_or_else(bad)?;
+        let length=args.next().and_then(|s|s.to_str()?.parse::<u64>().ok()).ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        return image_info(Path::new(&path),offset,length);
+    }
+    if matches!(env::args_os().nth(1).as_deref().and_then(|s|s.to_str()),Some("--preview-hex" | "--preview-text")){
         let text_mode=args.next().as_deref()==Some(std::ffi::OsStr::new("--preview-text"));
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --preview-hex|--preview-text IMAGE OFFSET LENGTH");
         let path=args.next().ok_or_else(bad)?;
