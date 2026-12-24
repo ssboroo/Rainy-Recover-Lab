@@ -147,3 +147,36 @@ pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
  #[test]fn outside(){assert_eq!(assess_runs(&[0],&[run()],4),Allocation::Unknown);}
  #[test]fn discontinuous(){let mut r=run();r.vcn=1;assert_eq!(assess_runs(&[0],&[r],8),Allocation::Unknown);}
 }
+
+ /// Extract an uncompressed, unencrypted candidate from an immutable volume image.
+ /// Caller verifies attribute flags, bitmap provenance and destination isolation.
+ pub fn extract(r:&mut(impl std::io::Read+std::io::Seek),w:&mut impl std::io::Write,runs:&[Run],bitmap:&[u8],cluster:u64,size:u64,image_len:u64)->std::io::Result<()>{
+ use std::io::{Error,ErrorKind,SeekFrom};
+ let bad=||Error::new(ErrorKind::InvalidData,"unsafe candidate extent");
+ if cluster==0||!cluster.is_power_of_two()||runs.len()>65536||assess_runs(bitmap,runs,image_len/cluster)!=Allocation::Free{return Err(bad());}
+ let needed=size/cluster+u64::from(size%cluster!=0);
+ let mut total=0u64;let mut physical=Vec::new();
+ for run in runs{
+ total=total.checked_add(run.clusters).ok_or_else(bad)?;
+ if let Some(n)=run.lcn{physical.push((n,n.checked_add(run.clusters).ok_or_else(bad)?));}
+ }
+ physical.sort_unstable();
+ if total!=needed||physical.windows(2).any(|v|v[0].1>v[1].0){return Err(bad());}
+ let mut buf=[0u8;8192];let mut left=size;
+ for run in runs{
+ let mut remaining=left.min(run.clusters.checked_mul(cluster).ok_or_else(bad)?);left-=remaining;
+ if let Some(n)=run.lcn{r.seek(SeekFrom::Start(n.checked_mul(cluster).ok_or_else(bad)?))?;}
+ while remaining>0{
+ let count=remaining.min(buf.len() as u64) as usize;
+ if run.lcn.is_some(){r.read_exact(&mut buf[..count])?;}else{buf[..count].fill(0);}
+ w.write_all(&buf[..count])?;remaining-=count as u64;
+ }
+ }
+ w.flush()
+ }
+ #[cfg(test)]mod extraction_tests{
+ use super::*;use std::io::Cursor;
+ #[test]fn fragmented_sparse(){let mut out=Vec::new();let runs=[Run{vcn:0,lcn:Some(2),clusters:1},Run{vcn:1,lcn:None,clusters:1},Run{vcn:2,lcn:Some(0),clusters:1}];extract(&mut Cursor::new(vec![1,2,3,4,5,6]),&mut out,&runs,&[0],2,5,6).unwrap();assert_eq!(out,vec![5,6,0,0,1]);}
+ #[test]fn allocated(){let mut out=Vec::new();assert!(extract(&mut Cursor::new(vec![0;8]),&mut out,&[Run{vcn:0,lcn:Some(1),clusters:1}],&[2],2,2,8).is_err());assert!(out.is_empty());}
+ #[test]fn overlap(){let mut out=Vec::new();let runs=[Run{vcn:0,lcn:Some(1),clusters:1},Run{vcn:1,lcn:Some(1),clusters:1}];assert!(extract(&mut Cursor::new(vec![0;8]),&mut out,&runs,&[0],2,4,8).is_err());assert!(out.is_empty());}
+ }
