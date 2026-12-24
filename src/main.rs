@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod exfat;
+
+#[cfg(test)]
 mod fat32;
 
 #[cfg(test)]
