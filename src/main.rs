@@ -10,13 +10,10 @@ mod exfat;
 #[cfg(test)]
 mod fat32;
 
-#[cfg(test)]
 mod sqlite_repair;
 
-#[cfg(test)]
 mod pdf_repair;
 
-#[cfg(test)]
 mod video_repair;
 
 #[cfg(test)]
@@ -25,7 +22,6 @@ mod office_repair;
 #[cfg(test)]
 mod zip_repair;
 
-#[cfg(test)]
 mod png_repair;
 
 #[cfg(test)]
@@ -439,8 +435,34 @@ fn native_identify(catalog: &Path, file: &Path) -> io::Result<Vec<String>> {
     Ok(identify_catalog(&b,&tail,&rules))
 }
 
+fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
+    let bad=||io::Error::new(io::ErrorKind::InvalidInput,"invalid diagnostic type or file");
+    if !path.is_file(){return Err(bad());}
+    let mut file=File::open(path)?;
+    let length=file.metadata()?.len();
+    match kind {
+        "png" => println!("{:?}",png_repair::diagnose(&mut file,length.min(32*1024*1024),4096)?),
+        "sqlite" => println!("{:?}",sqlite_repair::inspect(&mut file,length)?),
+        "video" => println!("{:?}",video_repair::inspect(&mut file,length,4096)?),
+        "pdf" => {
+            let mut bytes=Vec::new();
+            file.take(32*1024*1024+1).read_to_end(&mut bytes)?;
+            println!("{:?}",pdf_repair::inspect(&bytes).ok_or_else(bad)?);
+        },
+        _=>return Err(bad()),
+    }
+    Ok(())
+}
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--diagnose")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --diagnose png|pdf|sqlite|video FILE");
+        let kind=args.next().ok_or_else(bad)?;
+        let file=args.next().ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        return diagnose_file(kind.to_str().ok_or_else(bad)?,Path::new(&file));
+    }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify-external")) {
         args.next();
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE");
