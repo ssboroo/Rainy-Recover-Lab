@@ -520,3 +520,6 @@ mod tests {
     #[test] fn short_reads_no_duplicates() { assert_eq!(hits(OneByte(b"%PDF-abcPK\x03\x04")),vec![(0,"PDF".into()),(8,"ZIP".into())]); }
     #[test] fn output_error_propagates() { assert!(scan(&b"%PDF-"[..], |_,_| Err(io::Error::new(io::ErrorKind::BrokenPipe,"closed"))).is_err()); }
 }
+
+#[cfg(test)]
+mod sequence;
