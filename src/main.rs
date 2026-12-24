@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod catalog;
+
+#[cfg(test)]
 mod preview;
 
 mod zip_carve;
