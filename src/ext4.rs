@@ -101,3 +101,36 @@ pub fn extent_indexes(b:&[u8],volume_blocks:u64)->Option<(u16,Vec<ExtentIndex>)>
  #[test]fn excessive_depth(){let mut b=node();b[6]=6;assert!(extent_indexes(&b,100).is_none());}
  #[test]fn duplicate_child(){let mut b=node();b[2]=2;b[24]=1;b[28]=20;assert!(extent_indexes(&b,100).is_none());}
 }
+
+ /// Read extent nodes through a caller-provided checksum-verified block reader.
+ pub fn walk_extents(root:&[u8],volume:u64,block_size:usize,mut read:impl FnMut(u64)->Option<Vec<u8>>)->Option<Vec<Extent>>{
+ if !block_size.is_power_of_two()||!(1024..=65536).contains(&block_size)||root.len()!=60{return None;}
+ let depth=u16::from_le_bytes(root[6..8].try_into().ok()?);
+ let mut stack=vec![(root.to_vec(),depth,0u64,1u64<<32)];
+ let mut seen=std::collections::BTreeSet::new();let mut out=Vec::new();
+ while let Some((node,d,lo,hi))=stack.pop(){
+ if node.len()<12||u16::from_le_bytes(node[6..8].try_into().ok()?)!=d{return None;}
+ if d==0{
+ for e in leaf_extents(&node,volume)?{
+ if e.logical<lo||e.logical.checked_add(e.blocks)?>hi||out.len()>=65536{return None;}out.push(e);
+ }
+ }else{
+ let (_,indexes)=extent_indexes(&node,volume)?;
+ for i in (0..indexes.len()).rev(){
+ let x=&indexes[i];let upper=indexes.get(i+1).map_or(hi,|v|v.logical);
+ if x.logical<lo||upper>hi||x.logical>=upper||seen.len()>=256||!seen.insert(x.child){return None;}
+ let child=read(x.child)?;if child.len()!=block_size{return None;}
+ stack.push((child,d-1,x.logical,upper));
+ }
+ }
+ }
+ Some(out)
+ }
+ #[cfg(test)]mod walk_tests{
+ use super::*;
+ fn root()->[u8;60]{let mut b=[0;60];b[..2].copy_from_slice(&[10,243]);b[2]=1;b[4]=4;b[6]=1;b[16]=20;b}
+ fn child()->Vec<u8>{let mut b=vec![0;1024];b[..2].copy_from_slice(&[10,243]);b[2]=1;b[4]=1;b[16]=3;b[20]=30;b}
+ #[test]fn tree(){assert_eq!(walk_extents(&root(),100,1024,|n|if n==20{Some(child())}else{None}).unwrap()[0].physical,30);}
+ #[test]fn missing(){assert!(walk_extents(&root(),100,1024,|_|None).is_none());}
+ #[test]fn wrong_depth(){assert!(walk_extents(&root(),100,1024,|_|{let mut b=child();b[6]=1;Some(b)}).is_none());}
+ }
