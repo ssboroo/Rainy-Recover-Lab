@@ -22,33 +22,34 @@ def convert(root):
         if local(sig) != "InternalSignature":
             continue
         seqs = children(sig, "ByteSequence")
-        if len(seqs) != 1:
-            continue
-        seq = seqs[0]
-        if seq.get("Reference") not in ("BOFoffset", "EOFoffset"):
-            continue
-        subs = children(seq, "SubSequence")
-        if len(subs) != 1:
-            continue
-        sub = subs[0]
-        if sub.get("SubSeqMinOffset", "0") != sub.get("SubSeqMaxOffset", "0"):
-            continue
-        if any(local(x) not in ("Sequence", "DefaultShift", "Shift") for x in sub):
-            continue
-        vals = children(sub, "Sequence")
-        if len(vals) != 1:
-            continue
-        h = "".join((vals[0].text or "").split()).upper()
-        if not re.fullmatch(r"(?:[0-9A-F]{2}|\?\?){4,128}", h) or sum(h[i:i+2] != "??" for i in range(0,len(h),2)) < 4:
-            continue
-        try:
-            offset = int(sub.get("SubSeqMinOffset", "0"))
-        except ValueError:
-            continue
-        if offset < 0 or offset + len(h)//2 > 65536:
-            continue
-        position = f"EOF:{offset}" if seq.get("Reference") == "EOFoffset" else str(offset)
-        signatures[sig.get("ID")] = (position, h)
+        rules = []
+        for seq in seqs:
+            if seq.get("Reference") not in ("BOFoffset", "EOFoffset"):
+                break
+            subs = children(seq, "SubSequence")
+            if len(subs) != 1:
+                break
+            sub = subs[0]
+            if sub.get("SubSeqMinOffset", "0") != sub.get("SubSeqMaxOffset", "0"):
+                break
+            if any(local(x) not in ("Sequence", "DefaultShift", "Shift") for x in sub):
+                break
+            vals = children(sub, "Sequence")
+            if len(vals) != 1:
+                break
+            h = "".join((vals[0].text or "").split()).upper()
+            if not re.fullmatch(r"(?:[0-9A-F]{2}|\?\?){4,128}", h) or sum(h[i:i+2] != "??" for i in range(0,len(h),2)) < 4:
+                break
+            try:
+                offset = int(sub.get("SubSeqMinOffset", "0"))
+            except ValueError:
+                break
+            if offset < 0 or offset + len(h)//2 > 65536:
+                break
+            position = f"EOF:{offset}" if seq.get("Reference") == "EOFoffset" else str(offset)
+            rules.append((position, h))
+        if rules and len(rules) == len(seqs):
+            signatures[sig.get("ID")] = rules
     rows = set()
     registered = set()
     for fmt in root.iter():
@@ -60,13 +61,13 @@ def convert(root):
         registered.add(puid)
         for ref in children(fmt, "InternalSignatureID"):
             if (ref.text or "").strip() in signatures:
-                offset, h = signatures[ref.text.strip()]
-                rows.add((puid, offset, h))
+                for offset, h in signatures[ref.text.strip()]:
+                    rows.add((puid + "@" + ref.text.strip(), offset, h))
     return sorted(rows), registered
 
 def self_test():
     root = ET.fromstring('<root><InternalSignature ID="1"><ByteSequence Reference="EOFoffset"><SubSequence SubSeqMinOffset="2" SubSeqMaxOffset="2"><Sequence>4142??4344</Sequence></SubSequence></ByteSequence></InternalSignature><FileFormat PUID="fmt/1"><InternalSignatureID>1</InternalSignatureID></FileFormat></root>')
-    assert convert(root) == ([("fmt/1", "EOF:2", "4142??4344")], {"fmt/1"})
+    assert convert(root) == ([("fmt/1@1", "EOF:2", "4142??4344")], {"fmt/1"})
 
 def main():
     self_test()
@@ -84,6 +85,6 @@ def main():
         raise ValueError("catalog exceeds runtime limits")
     with args.output.open("x", encoding="ascii") as f:
         f.write(result)
-    print(json.dumps({"source_sha256":hashlib.sha256(raw).hexdigest(),"registered_formats":len(registered),"imported_formats":len({r[0] for r in rows}),"rules":len(rows)}))
+    print(json.dumps({"source_sha256":hashlib.sha256(raw).hexdigest(),"registered_formats":len(registered),"imported_formats":len({r[0].split("@")[0] for r in rows}),"rules":len(rows)}))
 if __name__ == "__main__":
     main()
