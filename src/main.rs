@@ -349,25 +349,32 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
 
  // External catalog: ID<TAB>offset<TAB>hex bytes, exact matches only.
  // Intended for known file starts, not arbitrary raw carving.
- fn catalog_rules(s:&str)->Option<Vec<(String,bool,usize,Vec<Option<u8>>)>>{
+ fn catalog_rules(s:&str)->Option<Vec<(String,String,bool,usize,Vec<Option<u8>>)>>{
  if s.len()>4*1024*1024{return None;}
  let mut rules=Vec::new();let mut seen=std::collections::BTreeSet::new();
  for line in s.lines(){
  if line.is_empty()||line.starts_with('#'){continue;}
  let mut fields=line.split('\t');
- let id=fields.next()?;let position=fields.next()?;let (tail,position)=match position.strip_prefix("EOF:"){Some(v)=>(true,v),None=>(false,position)};let offset:usize=position.parse().ok()?;let hex=fields.next()?;
+ let raw_id=fields.next()?;let (id,group)=raw_id.split_once('@').unwrap_or((raw_id,""));if group.len()>32||!group.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return None;}let position=fields.next()?;let (tail,position)=match position.strip_prefix("EOF:"){Some(v)=>(true,v),None=>(false,position)};let offset:usize=position.parse().ok()?;let hex=fields.next()?;
  if fields.next().is_some()||id.is_empty()||id.len()>80||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_./".contains(&b))||hex.len()<8||hex.len()>256||hex.len()%2!=0||!hex.is_ascii()||rules.len()>=32768{return None;}
  let bytes=(0..hex.len()).step_by(2).map(|i|if &hex[i..i+2]=="??"{Some(None)}else{u8::from_str_radix(&hex[i..i+2],16).ok().map(Some)}).collect::<Option<Vec<_>>>()?;
  if bytes.iter().filter(|b|b.is_some()).count()<4{return None;}
  if offset.checked_add(bytes.len())?>65536{return None;}
- let rule=(id.to_owned(),tail,offset,bytes);
+ let rule=(id.to_owned(),group.to_owned(),tail,offset,bytes);
  if seen.insert(rule.clone()){rules.push(rule);}
  }
  Some(rules)
  }
- fn identify_catalog(b:&[u8],tail_bytes:&[u8],rules:&[(String,bool,usize,Vec<Option<u8>>)])->Vec<String>{
+ fn identify_catalog(b:&[u8],tail_bytes:&[u8],rules:&[(String,String,bool,usize,Vec<Option<u8>>)])->Vec<String>{
  let mut hits=std::collections::BTreeSet::new();
- for (id,tail,offset,bytes) in rules{let window=if *tail{tail_bytes}else{b};let start=if *tail{offset.checked_add(bytes.len()).and_then(|n|window.len().checked_sub(n))}else{Some(*offset)};if let Some(slice)=start.and_then(|s|s.checked_add(bytes.len()).and_then(|end|window.get(s..end))){if bytes.iter().zip(slice).all(|(pattern,actual)|pattern.map_or(true,|v|v==*actual)){hits.insert(id.clone());}}}
+ let mut groups=std::collections::BTreeMap::new();
+ for (id,group,tail,offset,bytes) in rules{
+ let window=if *tail{tail_bytes}else{b};
+ let start=if *tail{offset.checked_add(bytes.len()).and_then(|n|window.len().checked_sub(n))}else{Some(*offset)};
+ let matched=start.and_then(|s|s.checked_add(bytes.len()).and_then(|end|window.get(s..end))).map_or(false,|slice|bytes.iter().zip(slice).all(|(pattern,actual)|pattern.map_or(true,|v|v==*actual)));
+ if group.is_empty(){if matched{hits.insert(id.clone());}}else{let ok=groups.entry((id,group)).or_insert(true);*ok &= matched;}
+ }
+ for ((id,_),ok) in groups{if ok{hits.insert(id.clone());}}
  hits.into_iter().collect()
  }
  #[cfg(test)]mod catalog_rule_tests{
@@ -375,6 +382,7 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
  #[test]fn offset(){let r=catalog_rules("example\t2\t41424344").unwrap();assert_eq!(identify_catalog(b"xxABCD",b"",&r),vec!["example"]);}
  #[test]fn wildcard(){let r=catalog_rules("a\t0\t4142??4344").unwrap();assert_eq!(identify_catalog(b"ABxCD",b"",&r),vec!["a"]);assert!(identify_catalog(b"ABxCE",b"",&r).is_empty());assert!(identify_catalog(b"AB",b"",&r).is_empty());assert!(catalog_rules("a\t0\t????????").is_none());}
  #[test]fn eof(){let r=catalog_rules("a\tEOF:2\t41424344").unwrap();assert_eq!(identify_catalog(b"",b"xxABCDzz",&r),vec!["a"]);assert!(identify_catalog(b"ABCD",b"ABCD",&r).is_empty());}
+ #[test]fn conjunction(){let r=catalog_rules("a@g1\t0\t41424344\na@g1\tEOF:0\t45464748\na@g2\t0\t494a4b4c").unwrap();assert!(identify_catalog(b"ABCD",b"XXXX",&r).is_empty());assert_eq!(identify_catalog(b"ABCD",b"EFGH",&r),vec!["a"]);assert_eq!(identify_catalog(b"IJKL",b"XXXX",&r),vec!["a"]);}
  #[test]fn duplicate(){assert_eq!(catalog_rules("a\t0\t41424344\na\t0\t41424344").unwrap().len(),1);}
  #[test]fn invalid(){for s in ["a\t65535\t41424344","a\t0\tzzzzzzzz","a\t0\t1234"]{assert!(catalog_rules(s).is_none());}}
  }
