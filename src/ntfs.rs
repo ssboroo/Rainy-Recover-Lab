@@ -222,3 +222,32 @@ pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
  #[test]fn bad_reference(){assert!(lznt1(&[2,0xb0,1,0,0],4096).is_none());}
  #[test]fn truncated(){assert!(lznt1(&[2,0x30,1],4096).is_none());}
  }
+
+pub fn mirror_offset(boot:&[u8],length:u64)->Option<u64>{
+ let g=parse(boot,length)?;
+ let total=u64::from_le_bytes(boot[40..48].try_into().ok()?).checked_mul(g.sector)?;
+ let offset=u64::from_le_bytes(boot[56..64].try_into().ok()?).checked_mul(g.cluster)?;
+ if offset==g.mft||offset.checked_add(g.record)?>total{return None;}
+ Some(offset)
+}
+#[derive(Debug,PartialEq,Eq)]
+pub enum MirrorEvidence{Matching,PrimaryOnly,MirrorOnly,Conflict,Neither}
+/// Compare corresponding raw records supplied by the caller.
+/// Fixup validity is not proof of freshness or semantic correctness.
+pub fn compare_mirror(primary:&[u8],mirror:&[u8],sector:usize)->MirrorEvidence{
+ match (fixup(primary,sector),fixup(mirror,sector)){
+ (Some(a),Some(b)) if a==b=>MirrorEvidence::Matching,
+ (Some(_),Some(_))=>MirrorEvidence::Conflict,
+ (Some(_),None)=>MirrorEvidence::PrimaryOnly,
+ (None,Some(_))=>MirrorEvidence::MirrorOnly,
+ (None,None)=>MirrorEvidence::Neither
+ }
+}
+#[cfg(test)]mod mirror_tests{
+ use super::*;
+ fn rec()->Vec<u8>{let mut b=vec![0;1024];b[..4].copy_from_slice(b"FILE");b[4]=48;b[6]=3;b[48..54].copy_from_slice(&[1,2,3,4,5,6]);b[510..512].copy_from_slice(&[1,2]);b[1022..].copy_from_slice(&[1,2]);b}
+ #[test]fn matching(){let b=rec();assert_eq!(compare_mirror(&b,&b,512),MirrorEvidence::Matching);}
+ #[test]fn fallback(){let b=rec();assert_eq!(compare_mirror(&[],&b,512),MirrorEvidence::MirrorOnly);}
+ #[test]fn conflict(){let b=rec();let mut c=b.clone();c[100]=1;assert_eq!(compare_mirror(&b,&c,512),MirrorEvidence::Conflict);}
+ #[test]fn neither(){assert_eq!(compare_mirror(&[],&[],512),MirrorEvidence::Neither);}
+}
