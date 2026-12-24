@@ -1,0 +1,16 @@
+{
+  "version": "1.11.9",
+  "upstream": "https://github.com/richardlehane/siegfried",
+  "engine_license": "Apache-2.0",
+  "data_license_status": "review-required",
+  "assets": [
+    {
+      "name": "siegfried_1-11-9_win64_static.zip",
+      "sha256": "9b30d4e6ab9517e2e20f3d0b952e3f816899ecfe264c8bb3a7c9dab56b2d8b75"
+    },
+    {
+      "name": "data_1-11-9.zip",
+      "sha256": "1a284a57d102996ab99e393dc40e7e213039ab44e1573c55fa9d9935840515cf"
+    }
+  ]
+}
