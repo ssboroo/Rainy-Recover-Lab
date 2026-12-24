@@ -346,8 +346,49 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
  #[test]fn apk(){let mut b=entry(b"AndroidManifest.xml");b.extend(entry(b"classes.dex"));assert_eq!(zip_subtypes(&b),vec!["APK"]);}
  }
 
+
+ // External catalog: ID<TAB>offset<TAB>hex bytes, exact matches only.
+ // Intended for known file starts, not arbitrary raw carving.
+ fn catalog_rules(s:&str)->Option<Vec<(String,usize,Vec<u8>)>>{
+ if s.len()>4*1024*1024{return None;}
+ let mut rules=Vec::new();let mut seen=std::collections::BTreeSet::new();
+ for line in s.lines(){
+ if line.is_empty()||line.starts_with('#'){continue;}
+ let mut fields=line.split('\t');
+ let id=fields.next()?;let offset:usize=fields.next()?.parse().ok()?;let hex=fields.next()?;
+ if fields.next().is_some()||id.is_empty()||id.len()>80||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_./".contains(&b))||hex.len()<8||hex.len()>256||hex.len()%2!=0||!hex.is_ascii()||rules.len()>=32768{return None;}
+ let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
+ if offset.checked_add(bytes.len())?>65536{return None;}
+ let rule=(id.to_owned(),offset,bytes);
+ if seen.insert(rule.clone()){rules.push(rule);}
+ }
+ Some(rules)
+ }
+ fn identify_catalog(b:&[u8],rules:&[(String,usize,Vec<u8>)])->Vec<String>{
+ let mut hits=std::collections::BTreeSet::new();
+ for (id,offset,bytes) in rules{if offset.checked_add(bytes.len()).and_then(|end|b.get(*offset..end))==Some(bytes.as_slice()){hits.insert(id.clone());}}
+ hits.into_iter().collect()
+ }
+ #[cfg(test)]mod catalog_rule_tests{
+ use super::*;
+ #[test]fn offset(){let r=catalog_rules("example\t2\t41424344").unwrap();assert_eq!(identify_catalog(b"xxABCD",&r),vec!["example"]);}
+ #[test]fn duplicate(){assert_eq!(catalog_rules("a\t0\t41424344\na\t0\t41424344").unwrap().len(),1);}
+ #[test]fn invalid(){for s in ["a\t65535\t41424344","a\t0\tzzzzzzzz","a\t0\t1234"]{assert!(catalog_rules(s).is_none());}}
+ }
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --identify CATALOG FILE");
+        let catalog=args.next().ok_or_else(bad)?;let file=args.next().ok_or_else(bad)?;
+        if args.next().is_some()||!Path::new(&catalog).is_file()||!Path::new(&file).is_file(){return Err(bad());}
+        let mut s=String::new();File::open(catalog)?.take(4*1024*1024+1).read_to_string(&mut s)?;
+        let rules=catalog_rules(&s).ok_or_else(bad)?;
+        let mut b=Vec::new();File::open(file)?.take(65536).read_to_end(&mut b)?;
+        for id in identify_catalog(&b,&rules){println!("candidate\\t{id}");}
+        return Ok(());
+    }
     let path = args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "usage: rainy-recover IMAGE"))?;
     if args.next().is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected one image path")); }
     let p = Path::new(&path);
