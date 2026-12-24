@@ -411,12 +411,15 @@ fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &
  }
 
 // Optional offline Siegfried identification backend. No shell, no source writes.
-fn identify_external(engine: &Path, file: &Path) -> io::Result<()> {
-    if !engine.is_absolute() || !engine.is_file() || !file.is_file() {
+fn identify_external(engine: &Path, signature: &Path, file: &Path) -> io::Result<()> {
+    if !engine.is_absolute() || !engine.is_file() || !signature.is_absolute() || !signature.is_file() || !file.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput,"expected absolute engine path and regular input file"));
     }
     let file = file.canonicalize()?;
+    let signature = signature.canonicalize()?;
+    let home = signature.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,"missing signature directory"))?;
     let status = std::process::Command::new(engine)
+        .arg("-home").arg(home).arg("-sig").arg(&signature)
         .arg("-json").arg(file)
         .stdin(std::process::Stdio::null())
         .status()?;
@@ -430,10 +433,10 @@ fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify-external")) {
         args.next();
-        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --identify-external ABSOLUTE_SF_PATH FILE");
-        let engine=args.next().ok_or_else(bad)?;let file=args.next().ok_or_else(bad)?;
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE");
+        let engine=args.next().ok_or_else(bad)?;let signature=args.next().ok_or_else(bad)?;let file=args.next().ok_or_else(bad)?;
         if args.next().is_some(){return Err(bad());}
-        return identify_external(Path::new(&engine),Path::new(&file));
+        return identify_external(Path::new(&engine),Path::new(&signature),Path::new(&file));
     }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify")){
         args.next();
