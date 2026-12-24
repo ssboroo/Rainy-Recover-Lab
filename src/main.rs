@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod validate;
+
 use std::{env, fs::File, io::{self, Read, Write}, path::Path};
 
 const SIGS: &[(&str, &[u8])] = &[
