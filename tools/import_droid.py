@@ -27,6 +27,36 @@ def convert(root):
             if seq.get("Reference") not in ("BOFoffset", "EOFoffset"):
                 break
             subs = children(seq, "SubSequence")
+            if len(subs) > 1:
+                if seq.get("Reference") != "BOFoffset" or len(subs) > 32:
+                    break
+                anchors = []
+                bounds = []
+                for index, part in enumerate(subs, 1):
+                    vals = children(part, "Sequence")
+                    if (part.get("Position") != str(index) or part.get("MinFragLength") != "0"
+                        or any(local(x) not in ("Sequence", "DefaultShift", "Shift") for x in part)
+                        or len(vals) != 1):
+                        break
+                    h = "".join((vals[0].text or "").split()).upper()
+                    if not re.fullmatch(r"(?:[0-9A-F]{2}){1,128}", h):
+                        break
+                    try:
+                        lo = int(part.attrib["SubSeqMinOffset"])
+                        hi = int(part.attrib["SubSeqMaxOffset"])
+                    except (KeyError, ValueError):
+                        break
+                    if not 0 <= lo <= hi <= 4096 or (index == 1 and hi-lo > 256):
+                        break
+                    anchors.append(h)
+                    bounds.append((lo, hi))
+                if len(anchors) != len(subs) or sum(len(h) for h in anchors) < 8:
+                    break
+                lo, hi = bounds[0]
+                position = str(lo) if lo == hi else f"{lo}..{hi}"
+                expression = anchors[0] + "".join(f"{{{a},{b}}}{h}" for (a,b),h in zip(bounds[1:],anchors[1:]))
+                rules.append((position, expression))
+                continue
             if len(subs) != 1:
                 break
             sub = subs[0]
