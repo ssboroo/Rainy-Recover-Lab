@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod sqlite_repair;
+
+#[cfg(test)]
 mod pdf_repair;
 
 #[cfg(test)]
