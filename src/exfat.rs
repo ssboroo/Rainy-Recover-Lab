@@ -59,3 +59,37 @@ pub fn deleted_files(b:&[u8],g:&Geometry)->Vec<DeletedFile>{
  #[test]fn damaged(){let mut b=entry();b[66]^=1;assert!(deleted_files(&b,&g()).is_empty());}
  #[test]fn truncated(){assert!(deleted_files(&entry()[..64],&g()).is_empty());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum Allocation{Free,Allocated,Unknown}
+/// Bitmap must be the verified active allocation bitmap of this volume.
+pub fn allocation(bitmap:&[u8],g:&Geometry,n:u64)->Allocation{
+ if n<2||n-2>=g.clusters{return Allocation::Unknown;}
+ let bit=n-2;
+ match usize::try_from(bit/8).ok().and_then(|i|bitmap.get(i)){
+ Some(v) if v&(1u8<<(bit%8))!=0=>Allocation::Allocated,
+ Some(_)=>Allocation::Free,
+ None=>Allocation::Unknown
+ }
+}
+/// Free allocation is not proof that original bytes survive.
+pub fn assess_contiguous(bitmap:&[u8],g:&Geometry,file:&DeletedFile)->Allocation{
+ if !file.contiguous_hint||g.cluster_bytes==0||file.valid_size!=file.size{return Allocation::Unknown;}
+ if file.size==0{return Allocation::Free;}
+ let count=file.size/g.cluster_bytes+u64::from(file.size%g.cluster_bytes!=0);
+ if count>65536||file.first_cluster<2||file.first_cluster.checked_add(count).map_or(true,|end|end-2>g.clusters){return Allocation::Unknown;}
+ let mut unknown=false;
+ for n in file.first_cluster..file.first_cluster+count{
+ match allocation(bitmap,g,n){Allocation::Allocated=>return Allocation::Allocated,Allocation::Unknown=>unknown=true,Allocation::Free=>{}}
+ }
+ if unknown{Allocation::Unknown}else{Allocation::Free}
+}
+#[cfg(test)]mod bitmap_tests{
+ use super::*;
+ fn g()->Geometry{Geometry{sector:512,cluster_bytes:4096,heap:16384,clusters:100,root:2}}
+ fn file()->DeletedFile{DeletedFile{name:"a".into(),first_cluster:3,size:8192,valid_size:8192,contiguous_hint:true}}
+ #[test]fn free(){assert_eq!(assess_contiguous(&[0],&g(),&file()),Allocation::Free);}
+ #[test]fn reused(){assert_eq!(assess_contiguous(&[4],&g(),&file()),Allocation::Allocated);}
+ #[test]fn missing_bitmap(){assert_eq!(assess_contiguous(&[],&g(),&file()),Allocation::Unknown);}
+ #[test]fn partial(){let mut f=file();f.valid_size=1;assert_eq!(assess_contiguous(&[0],&g(),&f),Allocation::Unknown);}
+}
