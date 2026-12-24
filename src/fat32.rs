@@ -21,3 +21,32 @@ impl Geometry{pub fn cluster_offset(&self,n:u64)->Option<u64>{if n<2||n>=self.cl
  #[test]fn truncated_volume(){assert!(parse(&boot(),512).is_none());}
  #[test]fn invalid_cluster(){let mut b=boot();b[13]=3;assert!(parse(&b,70000*512).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct DeletedEntry{pub short_name:[u8;11],pub first_cluster:u64,pub size:u64}
+/// Parse one directory block; deleted first name byte is unknown.
+/// Cluster location is evidence only, not proof of contiguous allocation.
+pub fn deleted_entries(block:&[u8],g:&Geometry)->Vec<DeletedEntry>{
+ let mut out=Vec::new();
+ for e in block.chunks_exact(32).take(65536){
+  if e[0]==0{break;}
+  if e[0]!=0xe5||e[11]&0x18!=0||e[11]&0xc0!=0{continue;}
+  let high=u16::from_le_bytes([e[20],e[21]]) as u64;
+  let low=u16::from_le_bytes([e[26],e[27]]) as u64;
+  let first_cluster=((high<<16)|low)&0x0fffffff;
+  let size=u32::from_le_bytes(e[28..32].try_into().unwrap()) as u64;
+  if size>0&&g.cluster_offset(first_cluster).is_none(){continue;}
+  if size>g.clusters*g.cluster_sectors*g.sector{continue;}
+  let mut short_name:[u8;11]=e[..11].try_into().unwrap();short_name[0]=b'?';
+  out.push(DeletedEntry{short_name,first_cluster,size});
+ }
+ out
+}
+#[cfg(test)]mod directory_tests{
+ use super::*;
+ fn geometry()->Geometry{Geometry{sector:512,cluster_sectors:1,fat_start:512,data_start:4096,clusters:70000,root:2}}
+ fn entry()->[u8;32]{let mut e=[0;32];e[..11].copy_from_slice(b"\xe5HOTO   JPG");e[11]=32;e[26]=5;e[28..32].copy_from_slice(&100u32.to_le_bytes());e}
+ #[test]fn deleted(){let e=deleted_entries(&entry(),&geometry());assert_eq!(e.len(),1);assert_eq!(&e[0].short_name,b"?HOTO   JPG");assert_eq!(e[0].first_cluster,5);assert_eq!(e[0].size,100);}
+ #[test]fn ignores_lfn_and_invalid(){let mut e=entry();e[11]=15;assert!(deleted_entries(&e,&geometry()).is_empty());e[11]=32;e[26]=1;assert!(deleted_entries(&e,&geometry()).is_empty());}
+ #[test]fn stops_at_end(){let mut b=vec![0;32];b.extend_from_slice(&entry());assert!(deleted_entries(&b,&geometry()).is_empty());}
+}
