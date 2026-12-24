@@ -1,6 +1,6 @@
-"""Convert exact fixed BOF DROID signatures to Rainy TSV; no network access.
+"""Convert fixed BOF/EOF DROID signatures with byte wildcards to Rainy TSV; no network access.
 Usage: python tools/import_droid.py DROID_SignatureFile.xml output.tsv
-Complex, alternative, variable-offset and container signatures are skipped.
+Complex, variable-offset and container signatures are skipped.
 Review upstream license and retain source provenance before distribution.
 """
 import argparse
@@ -25,7 +25,7 @@ def convert(root):
         if len(seqs) != 1:
             continue
         seq = seqs[0]
-        if seq.get("Reference") != "BOFoffset":
+        if seq.get("Reference") not in ("BOFoffset", "EOFoffset"):
             continue
         subs = children(seq, "SubSequence")
         if len(subs) != 1:
@@ -39,7 +39,7 @@ def convert(root):
         if len(vals) != 1:
             continue
         h = "".join((vals[0].text or "").split()).upper()
-        if not re.fullmatch(r"(?:[0-9A-F]{2}){4,128}", h):
+        if not re.fullmatch(r"(?:[0-9A-F]{2}|\?\?){4,128}", h) or sum(h[i:i+2] != "??" for i in range(0,len(h),2)) < 4:
             continue
         try:
             offset = int(sub.get("SubSeqMinOffset", "0"))
@@ -47,7 +47,8 @@ def convert(root):
             continue
         if offset < 0 or offset + len(h)//2 > 65536:
             continue
-        signatures[sig.get("ID")] = (offset, h)
+        position = f"EOF:{offset}" if seq.get("Reference") == "EOFoffset" else str(offset)
+        signatures[sig.get("ID")] = (position, h)
     rows = set()
     registered = set()
     for fmt in root.iter():
@@ -63,7 +64,12 @@ def convert(root):
                 rows.add((puid, offset, h))
     return sorted(rows), registered
 
+def self_test():
+    root = ET.fromstring('<root><InternalSignature ID="1"><ByteSequence Reference="EOFoffset"><SubSequence SubSeqMinOffset="2" SubSeqMaxOffset="2"><Sequence>4142??4344</Sequence></SubSequence></ByteSequence></InternalSignature><FileFormat PUID="fmt/1"><InternalSignatureID>1</InternalSignatureID></FileFormat></root>')
+    assert convert(root) == ([("fmt/1", "EOF:2", "4142??4344")], {"fmt/1"})
+
 def main():
+    self_test()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=pathlib.Path)
     p.add_argument("output", type=pathlib.Path)
