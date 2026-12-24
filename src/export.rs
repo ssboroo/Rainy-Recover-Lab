@@ -235,8 +235,57 @@ mod tests {
     }
 
     #[test]
-    fn explicit_budget_is_not_the_automatic_budget() {
-        assert_eq!(EXPLICIT_LIMIT, 4_294_967_296);
-        assert_eq!(super::super::VERIFY_LIMIT,16_777_216);
+    fn zip_at_four_gib_and_one_byte_over() {
+        // Logical ZIP with a zero-filled payload. Only structural bytes exist in memory.
+        struct VirtualZip { pos: u64, len: u64 }
+        impl io::Seek for VirtualZip {
+            fn seek(&mut self, from: io::SeekFrom) -> io::Result<u64> {
+                self.pos = match from {
+                    io::SeekFrom::Start(n) => n,
+                    io::SeekFrom::Current(n) => self.pos.checked_add_signed(n).unwrap(),
+                    io::SeekFrom::End(n) => self.len.checked_add_signed(n).unwrap(),
+                };
+                Ok(self.pos)
+            }
+        }
+        impl io::Read for VirtualZip {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(buf.len() <= 65536);
+                let n = (self.len.saturating_sub(self.pos)).min(buf.len() as u64) as usize;
+                buf[..n].fill(0);
+                let central = self.len - 69;
+                let size = ((central - 31) as u32).to_le_bytes();
+                let mut local = [0;31];
+                local[..4].copy_from_slice(b"PK\x03\x04");
+                local[18..22].copy_from_slice(&size);
+                local[22..26].copy_from_slice(&size);
+                local[26]=1;
+                local[30]=b'a';
+                let mut tail = [0;69];
+                tail[..4].copy_from_slice(b"PK\x01\x02");
+                tail[20..24].copy_from_slice(&size);
+                tail[24..28].copy_from_slice(&size);
+                tail[28]=1;
+                tail[46]=b'a';
+                let end = &mut tail[47..];
+                end[..4].copy_from_slice(b"PK\x05\x06");
+                end[8]=1; end[10]=1; end[12]=47;
+                end[16..20].copy_from_slice(&(central as u32).to_le_bytes());
+                for (start, data) in [(0,&local[..]),(central,&tail[..])] {
+                    for (i, &value) in data.iter().enumerate() {
+                        let at = start + i as u64;
+                        if at >= self.pos && at-self.pos < n as u64 {
+                            buf[(at-self.pos) as usize] = value;
+                        }
+                    }
+                }
+                self.pos += n as u64;
+                Ok(n)
+            }
+        }
+        let mut stream = VirtualZip { pos: 0, len: 1u64 << 32 };
+        assert_eq!(candidate(&mut stream,"ZIP",0).unwrap(), 1u64 << 32);
+        stream.len += 1;
+        assert!(candidate(&mut stream,"ZIP",0).is_err());
     }
 }
