@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod office_repair;
+
+#[cfg(test)]
 mod zip_repair;
 
 #[cfg(test)]
