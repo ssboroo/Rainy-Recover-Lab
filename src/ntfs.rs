@@ -180,3 +180,45 @@ pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
  #[test]fn allocated(){let mut out=Vec::new();assert!(extract(&mut Cursor::new(vec![0;8]),&mut out,&[Run{vcn:0,lcn:Some(1),clusters:1}],&[2],2,2,8).is_err());assert!(out.is_empty());}
  #[test]fn overlap(){let mut out=Vec::new();let runs=[Run{vcn:0,lcn:Some(1),clusters:1},Run{vcn:1,lcn:Some(1),clusters:1}];assert!(extract(&mut Cursor::new(vec![0;8]),&mut out,&runs,&[0],2,4,8).is_err());assert!(out.is_empty());}
  }
+
+ /// Decode LZNT1 chunks with a caller-specified output limit (maximum 16 MiB).
+ /// NTFS compression-unit assembly is a separate responsibility.
+ pub fn lznt1(input:&[u8],limit:usize)->Option<Vec<u8>>{
+ let limit=limit.min(16*1024*1024);let mut out=Vec::new();let mut p=0;
+ while p<input.len(){
+ let h=u16::from_le_bytes(input.get(p..p+2)?.try_into().ok()?);p+=2;
+ if h==0{return if input[p..].iter().all(|&v|v==0){Some(out)}else{None};}
+ if h&0x7000!=0x3000{return None;}
+ let n=(h as usize&0xfff)+1;let b=input.get(p..p+n)?;p+=n;
+ let base=out.len();
+ if h&0x8000==0{if out.len().checked_add(n)?>limit{return None;}out.extend_from_slice(b);continue;}
+ let mut i=0;
+ while i<b.len(){
+ let flags=b[i];i+=1;
+ if i==b.len(){return None;}
+ for bit in 0..8{
+ if i==b.len(){break;}
+ if flags&(1<<bit)==0{
+ if out.len()-base>=4096||out.len()>=limit{return None;}out.push(b[i]);i+=1;
+ }else{
+ let token=u16::from_le_bytes(b.get(i..i+2)?.try_into().ok()?) as usize;i+=2;
+ let pos=out.len()-base;if pos==0{return None;}
+ let mut mask=0xfff;let mut shift=12;let mut q=pos-1;
+ while q>=16{mask>>=1;shift-=1;q>>=1;}
+ let count=(token&mask)+3;let distance=(token>>shift)+1;
+ if distance>pos||pos+count>4096||out.len().checked_add(count)?>limit{return None;}
+ for _ in 0..count{let v=out[out.len()-distance];out.push(v);}
+ }
+ }
+ }
+ }
+ Some(out)
+ }
+ #[cfg(test)]mod lznt1_tests{
+ use super::*;
+ #[test]fn raw(){assert_eq!(lznt1(&[2,0x30,1,2,3],3),Some(vec![1,2,3]));}
+ #[test]fn compressed(){assert_eq!(lznt1(&[3,0xb0,2,b'A',0,0],4),Some(b"AAAA".to_vec()));}
+ #[test]fn limit(){assert!(lznt1(&[3,0xb0,2,b'A',0,0],3).is_none());}
+ #[test]fn bad_reference(){assert!(lznt1(&[2,0xb0,1,0,0],4096).is_none());}
+ #[test]fn truncated(){assert!(lznt1(&[2,0x30,1],4096).is_none());}
+ }
