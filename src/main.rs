@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod zip_carve;
+
+#[cfg(test)]
 mod jpeg_carve;
 
 #[cfg(test)]
