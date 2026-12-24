@@ -112,3 +112,38 @@ pub fn runs(b:&[u8],start_vcn:u64,volume_clusters:u64,limit:usize)->Option<Vec<R
  #[test]fn invalid(){for b in [&[0x11,1,255,0][..],&[0x11,2,99,0],&[0x11,1,2],&[0x11,0,2,0]]{assert!(runs(b,0,100,8).is_none());}}
  #[test]fn limit(){assert!(runs(&[0x11,1,2,0],0,100,0).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum Allocation{Free,Allocated,Unknown}
+/// Assess supplied runs against a verified volume bitmap. Free does not prove original data survives.
+pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
+ let mut budget=1048576u64;
+ let mut expected=0u64;
+ let mut unknown=false;
+ if runs.is_empty(){return Allocation::Unknown;}
+ for run in runs{
+ if run.vcn!=expected||run.clusters==0{return Allocation::Unknown;}
+ let Some(next)=expected.checked_add(run.clusters) else{return Allocation::Unknown;};expected=next;
+ let Some(start)=run.lcn else{continue;};
+ let Some(end)=start.checked_add(run.clusters) else{return Allocation::Unknown;};
+ if end>volume_clusters||run.clusters>budget{return Allocation::Unknown;}
+ budget-=run.clusters;
+ for n in start..end{
+ match usize::try_from(n/8).ok().and_then(|i|bitmap.get(i)){
+ Some(v) if v&(1u8<<(n%8))!=0=>return Allocation::Allocated,
+ Some(_)=>{},
+ None=>unknown=true
+ }
+ }
+ }
+ if unknown{Allocation::Unknown}else{Allocation::Free}
+}
+#[cfg(test)]mod allocation_tests{
+ use super::*;
+ fn run()->Run{Run{vcn:0,lcn:Some(3),clusters:2}}
+ #[test]fn free(){assert_eq!(assess_runs(&[0],&[run()],8),Allocation::Free);}
+ #[test]fn reused(){assert_eq!(assess_runs(&[16],&[run()],8),Allocation::Allocated);}
+ #[test]fn missing(){assert_eq!(assess_runs(&[],&[run()],8),Allocation::Unknown);}
+ #[test]fn outside(){assert_eq!(assess_runs(&[0],&[run()],4),Allocation::Unknown);}
+ #[test]fn discontinuous(){let mut r=run();r.vcn=1;assert_eq!(assess_runs(&[0],&[r],8),Allocation::Unknown);}
+}
