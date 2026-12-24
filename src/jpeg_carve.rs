@@ -36,3 +36,21 @@ pub fn extent(r:impl Read,limit:u64)->io::Result<u64>{
  #[test]fn budget(){let b=fixture();assert!(extent(&b[..],b.len() as u64-1).is_err());}
  #[test]fn false_header(){assert!(extent(&[255,216,255,217][..],1024).is_err());}
 }
+
+/// Append a missing EOI only when the resulting marker stream ends exactly at it.
+/// This is a repair candidate, not proof that entropy data or pixels are complete.
+pub fn salvage_eoi(input:&[u8])->io::Result<Vec<u8>>{
+ if input.len()<4||input.len()>32*1024*1024{return Err(invalid());}
+ if extent(input,input.len() as u64).is_ok(){return Err(invalid());}
+ let mut out=input.to_vec();
+ if out.last()==Some(&255){out.push(217);}else{out.extend_from_slice(&[255,217]);}
+ if extent(&out[..],out.len() as u64)?!=out.len() as u64{return Err(invalid());}
+ Ok(out)
+}
+#[cfg(test)]mod repair_tests{
+ use super::*;
+ fn fixture()->Vec<u8>{vec![255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217]}
+ #[test]fn missing_eoi(){let b=fixture();assert_eq!(salvage_eoi(&b[..b.len()-2]).unwrap(),b);}
+ #[test]fn partial_eoi(){let b=fixture();assert_eq!(salvage_eoi(&b[..b.len()-1]).unwrap(),b);}
+ #[test]fn reject_complete_or_header(){let b=fixture();assert!(salvage_eoi(&b).is_err());assert!(salvage_eoi(&b[..10]).is_err());}
+}
