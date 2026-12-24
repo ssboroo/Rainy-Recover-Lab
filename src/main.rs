@@ -1,4 +1,7 @@
 #[cfg(test)]
+mod fat32;
+
+#[cfg(test)]
 mod sqlite_repair;
 
 #[cfg(test)]
