@@ -429,6 +429,16 @@ fn identify_external(engine: &Path, signature: &Path, file: &Path) -> io::Result
     Ok(())
 }
 
+fn native_identify(catalog: &Path, file: &Path) -> io::Result<Vec<String>> {
+    let bad=||io::Error::new(io::ErrorKind::InvalidInput,"invalid catalog or input");
+    if !catalog.is_file() || !file.is_file(){return Err(bad());}
+        let mut s=String::new();File::open(catalog)?.take(4*1024*1024+1).read_to_string(&mut s)?;
+        let rules=catalog_rules(&s).ok_or_else(bad)?;
+        let mut input=File::open(file)?;let size=input.metadata()?.len();let mut b=Vec::new();(&mut input).take(65536).read_to_end(&mut b)?;input.seek(SeekFrom::Start(size.saturating_sub(65536)))?;let mut tail=Vec::new();input.take(65536).read_to_end(&mut tail)?;
+
+    Ok(identify_catalog(&b,&tail,&rules))
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify-external")) {
@@ -436,6 +446,19 @@ fn main() -> io::Result<()> {
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE");
         let engine=args.next().ok_or_else(bad)?;let signature=args.next().ok_or_else(bad)?;let file=args.next().ok_or_else(bad)?;
         if args.next().is_some(){return Err(bad());}
+        return identify_external(Path::new(&engine),Path::new(&signature),Path::new(&file));
+    }
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify-hybrid")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --identify-hybrid CATALOG ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE");
+        let catalog=args.next().ok_or_else(bad)?;
+        let engine=args.next().ok_or_else(bad)?;
+        let signature=args.next().ok_or_else(bad)?;
+        let file=args.next().ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        for id in native_identify(Path::new(&catalog),Path::new(&file))? {
+            eprintln!("native-candidate\t{id}");
+        }
         return identify_external(Path::new(&engine),Path::new(&signature),Path::new(&file));
     }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--identify")){
