@@ -115,7 +115,11 @@ mod tests {
     }
     impl Seek for Tail {
         fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-            let SeekFrom::Start(at) = from else { panic!("unexpected seek"); };
+            let at = match from {
+                SeekFrom::Start(at) => at,
+                SeekFrom::End(0) => self.base + self.data.get_ref().len() as u64,
+                _ => panic!("unexpected seek"),
+            };
             self.data.set_position(at.checked_sub(self.base).unwrap());
             Ok(at)
         }
@@ -145,6 +149,27 @@ mod tests {
             assert!(report.ends_with(&String::from_utf8(resumed).unwrap()));
             assert!(bounds(Plan::Resume(token),size,"different").is_err());
         }
+    }
+
+    #[test]
+    fn recover_exact_jpeg_at_eight_tb_end() {
+        let size = 8_000_000_000_000u64;
+        let jpg = [255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217];
+        let mut bytes = vec![0; 4096];
+        bytes.extend_from_slice(&jpg);
+        let start = size - bytes.len() as u64;
+        let mut src = Tail { base: start, data: Cursor::new(bytes) };
+        let mut log = Vec::new();
+        walk(&mut src,size,start,size,4097,"img",&mut log,||Ok(())).unwrap();
+        let report = String::from_utf8(log).unwrap();
+        let hits: Vec<u64> = report.lines()
+            .filter(|l| l.starts_with("found\t") && l.ends_with("\tJPEG"))
+            .map(|l| l.split('\t').nth(1).unwrap().parse().unwrap()).collect();
+        assert_eq!(hits,vec![size-jpg.len() as u64]);
+        let length = super::super::export::candidate(&mut src,"JPEG",hits[0]).unwrap();
+        let mut target = Vec::new();
+        rainy_recover::recovery::copy_extent(&mut src,&mut target,size,hits[0],length).unwrap();
+        assert_eq!(target,jpg);
     }
 
     #[test]
