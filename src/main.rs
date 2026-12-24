@@ -30,7 +30,6 @@ mod recovery;
 #[cfg(test)]
 mod catalog;
 
-#[cfg(test)]
 mod preview;
 
 mod zip_carve;
@@ -480,8 +479,31 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn preview_file(path:&Path,offset:u64,length:u64)->io::Result<()> {
+    if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
+    let mut file=File::open(path)?;
+    let size=file.metadata()?.len();
+    let p=preview::read_range(&mut file,size,offset,length,4096)?;
+    for (i,chunk) in p.bytes.chunks(16).enumerate(){
+        print!("{:016x}  ",offset+i as u64*16);
+        for b in chunk {print!("{:02x} ",b);}
+        println!();
+    }
+    println!("preview_bytes={} truncated={}",p.bytes.len(),p.truncated);
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--preview-hex")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --preview-hex IMAGE OFFSET LENGTH");
+        let path=args.next().ok_or_else(bad)?;
+        let offset=args.next().and_then(|s|s.to_str()?.parse::<u64>().ok()).ok_or_else(bad)?;
+        let length=args.next().and_then(|s|s.to_str()?.parse::<u64>().ok()).ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        return preview_file(Path::new(&path),offset,length);
+    }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--repair-preview")){
         args.next();
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --repair-preview jpeg|png FILE");
