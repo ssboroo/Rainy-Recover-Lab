@@ -50,3 +50,31 @@ pub fn deleted_entries(block:&[u8],g:&Geometry)->Vec<DeletedEntry>{
  #[test]fn ignores_lfn_and_invalid(){let mut e=entry();e[11]=15;assert!(deleted_entries(&e,&geometry()).is_empty());e[11]=32;e[26]=1;assert!(deleted_entries(&e,&geometry()).is_empty());}
  #[test]fn stops_at_end(){let mut b=vec![0;32];b.extend_from_slice(&entry());assert!(deleted_entries(&b,&geometry()).is_empty());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum ChainEnd{End,Free,Bad,Invalid,Loop,Limit}
+/// Follow a supplied FAT table without assuming deleted clusters are contiguous.
+pub fn chain(fat:&[u8],g:&Geometry,start:u64,limit:usize)->(Vec<u64>,ChainEnd){
+ let mut seen=std::collections::BTreeSet::new();
+ let mut out=Vec::new();let mut n=start;
+ loop{
+ if g.cluster_offset(n).is_none(){return(out,ChainEnd::Invalid);}
+ if seen.contains(&n){return(out,ChainEnd::Loop);}
+ if out.len()>=limit.min(65536){return(out,ChainEnd::Limit);}
+ let Some(i)=n.checked_mul(4).and_then(|x|usize::try_from(x).ok()) else{return(out,ChainEnd::Invalid);};
+ let Some(v)=i.checked_add(4).and_then(|end|fat.get(i..end)) else{return(out,ChainEnd::Invalid);};
+ let next=(u32::from_le_bytes(v.try_into().unwrap())&0x0fffffff) as u64;
+ seen.insert(n);out.push(n);
+ match next{0=>return(out,ChainEnd::Free),0x0ffffff7=>return(out,ChainEnd::Bad),0x0ffffff8..=0x0fffffff=>return(out,ChainEnd::End),1|0x0ffffff0..=0x0ffffff6=>return(out,ChainEnd::Invalid),_=>n=next}
+ }
+}
+#[cfg(test)]mod chain_tests{
+ use super::*;
+ fn g()->Geometry{Geometry{sector:512,cluster_sectors:1,fat_start:512,data_start:4096,clusters:70000,root:2}}
+ fn table(v:u32)->Vec<u8>{let mut b=vec![0;24];b[8..12].copy_from_slice(&5u32.to_le_bytes());b[20..24].copy_from_slice(&v.to_le_bytes());b}
+ #[test]fn fragmented(){assert_eq!(chain(&table(0x0fffffff),&g(),2,8),(vec![2,5],ChainEnd::End));}
+ #[test]fn cycle(){assert_eq!(chain(&table(2),&g(),2,8),(vec![2,5],ChainEnd::Loop));}
+ #[test]fn free(){assert_eq!(chain(&table(0),&g(),2,8),(vec![2,5],ChainEnd::Free));}
+ #[test]fn bounded(){assert_eq!(chain(&table(5),&g(),2,1),(vec![2],ChainEnd::Limit));}
+ #[test]fn bad(){assert_eq!(chain(&table(0x0ffffff7),&g(),2,8),(vec![2,5],ChainEnd::Bad));}
+}
