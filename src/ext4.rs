@@ -75,3 +75,29 @@ pub fn leaf_extents(b:&[u8],volume_blocks:u64)->Option<Vec<Extent>>{
  #[test]fn outside(){assert!(leaf_extents(&leaf(),12).is_none());}
  #[test]fn internal(){let mut b=leaf();b[6]=1;assert!(leaf_extents(&b,100).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct ExtentIndex{pub logical:u64,pub child:u64}
+/// Parse internal extent indexes. Traversal and checksum verification are separate.
+pub fn extent_indexes(b:&[u8],volume_blocks:u64)->Option<(u16,Vec<ExtentIndex>)>{
+ if b.len()<12||b.len()>65536||b[..2]!=[10,243]{return None;}
+ let read=|i:usize|u16::from_le_bytes([b[i],b[i+1]]);
+ let count=read(2) as usize;let max=read(4) as usize;let depth=read(6);
+ if depth==0||depth>5||count==0||count>max||max>(b.len()-12)/12{return None;}
+ let mut out=Vec::new();let mut previous=None;let mut children=std::collections::BTreeSet::new();
+ for a in b[12..12+count*12].chunks_exact(12){
+ let logical=u32::from_le_bytes(a[..4].try_into().ok()?) as u64;
+ let child=u32::from_le_bytes(a[4..8].try_into().ok()?) as u64|((u16::from_le_bytes(a[8..10].try_into().ok()?) as u64)<<32);
+ if previous.map_or(false,|v|logical<=v)||child==0||child>=volume_blocks||!children.insert(child){return None;}
+ previous=Some(logical);out.push(ExtentIndex{logical,child});
+ }
+ Some((depth,out))
+}
+#[cfg(test)]mod index_tests{
+ use super::*;
+ fn node()->[u8;60]{let mut b=[0;60];b[0]=10;b[1]=243;b[2]=1;b[4]=4;b[6]=1;b[16]=20;b}
+ #[test]fn valid(){assert_eq!(extent_indexes(&node(),100),Some((1,vec![ExtentIndex{logical:0,child:20}])));}
+ #[test]fn outside(){assert!(extent_indexes(&node(),20).is_none());}
+ #[test]fn excessive_depth(){let mut b=node();b[6]=6;assert!(extent_indexes(&b,100).is_none());}
+ #[test]fn duplicate_child(){let mut b=node();b[2]=2;b[24]=1;b[28]=20;assert!(extent_indexes(&b,100).is_none());}
+}
