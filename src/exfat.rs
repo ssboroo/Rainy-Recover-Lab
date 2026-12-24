@@ -93,3 +93,26 @@ pub fn assess_contiguous(bitmap:&[u8],g:&Geometry,file:&DeletedFile)->Allocation
  #[test]fn missing_bitmap(){assert_eq!(assess_contiguous(&[],&g(),&file()),Allocation::Unknown);}
  #[test]fn partial(){let mut f=file();f.valid_size=1;assert_eq!(assess_contiguous(&[0],&g(),&f),Allocation::Unknown);}
 }
+
+ /// Extract an unverified deleted-file candidate from an immutable volume image.
+ /// Caller must verify bitmap provenance and destination isolation.
+ pub fn extract(r:&mut(impl std::io::Read+std::io::Seek),w:&mut impl std::io::Write,g:&Geometry,file:&DeletedFile,bitmap:&[u8],image_len:u64)->std::io::Result<()>{
+ use std::io::{Error,ErrorKind,SeekFrom};
+ let bad=||Error::new(ErrorKind::InvalidData,"unsafe or unsupported candidate extent");
+ if assess_contiguous(bitmap,g,file)!=Allocation::Free{return Err(bad());}
+ if file.size==0{return w.flush();}
+ let start=g.offset(file.first_cluster).ok_or_else(bad)?;
+ if start.checked_add(file.size).filter(|v|*v<=image_len).is_none(){return Err(bad());}
+ r.seek(SeekFrom::Start(start))?;
+ let mut left=file.size;let mut buf=[0u8;8192];
+ while left>0{let n=left.min(buf.len() as u64) as usize;r.read_exact(&mut buf[..n])?;w.write_all(&buf[..n])?;left-=n as u64;}
+ w.flush()
+ }
+ #[cfg(test)]mod extraction_tests{
+ use super::*;use std::io::Cursor;
+ fn g()->Geometry{Geometry{sector:512,cluster_bytes:512,heap:512,clusters:4,root:2}}
+ fn file()->DeletedFile{DeletedFile{name:"test.bin".into(),first_cluster:3,size:600,valid_size:600,contiguous_hint:true}}
+ #[test]fn copies_exact_bytes(){let b=vec![7;2560];let mut out=Vec::new();extract(&mut Cursor::new(b),&mut out,&g(),&file(),&[0],2560).unwrap();assert_eq!(out,vec![7;600]);}
+ #[test]fn rejects_reused(){let mut out=Vec::new();assert!(extract(&mut Cursor::new(vec![0;2560]),&mut out,&g(),&file(),&[2],2560).is_err());assert!(out.is_empty());}
+ #[test]fn rejects_outside_image(){let mut out=Vec::new();assert!(extract(&mut Cursor::new(vec![0;1200]),&mut out,&g(),&file(),&[0],1200).is_err());assert!(out.is_empty());}
+ }
