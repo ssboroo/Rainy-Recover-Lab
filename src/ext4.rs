@@ -46,3 +46,32 @@ pub fn deleted_inode(b:&[u8])->Option<DeletedInode>{
  #[test]fn encrypted(){let mut b=inode();b[33]=8;assert!(deleted_inode(&b).is_none());}
  #[test]fn truncated(){assert!(deleted_inode(&[0;64]).is_none());}
 }
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct Extent{pub logical:u64,pub physical:u64,pub blocks:u64,pub unwritten:bool}
+/// Parse a leaf node only; caller verifies metadata checksum and ownership.
+pub fn leaf_extents(b:&[u8],volume_blocks:u64)->Option<Vec<Extent>>{
+ if b.len()<12||b.len()>65536||b[..2]!=[10,243]{return None;}
+ let read=|i:usize|u16::from_le_bytes([b[i],b[i+1]]) as usize;
+ let count=read(2);let max=read(4);
+ if read(6)!=0||count>max||max>(b.len()-12)/12{return None;}
+ let mut out=Vec::new();let mut end=0u64;
+ for a in b[12..12+count*12].chunks_exact(12){
+ let logical=u32::from_le_bytes(a[..4].try_into().ok()?) as u64;
+ let raw=u16::from_le_bytes(a[4..6].try_into().ok()?);
+ let unwritten=raw>32768;let blocks=if unwritten{raw-32768}else{raw} as u64;
+ let physical=((u16::from_le_bytes(a[6..8].try_into().ok()?) as u64)<<32)|u32::from_le_bytes(a[8..12].try_into().ok()?) as u64;
+ if blocks==0||logical<end||physical==0||physical.checked_add(blocks)?>volume_blocks{return None;}
+ end=logical.checked_add(blocks)?;if end>1u64<<32{return None;}
+ out.push(Extent{logical,physical,blocks,unwritten});
+ }
+ Some(out)
+}
+#[cfg(test)]mod extent_tests{
+ use super::*;
+ fn leaf()->[u8;60]{let mut b=[0;60];b[0]=10;b[1]=243;b[2]=1;b[4]=4;b[16]=3;b[20]=10;b}
+ #[test]fn valid(){assert_eq!(leaf_extents(&leaf(),100),Some(vec![Extent{logical:0,physical:10,blocks:3,unwritten:false}]));}
+ #[test]fn unwritten(){let mut b=leaf();b[17]=128;assert!(leaf_extents(&b,100).unwrap()[0].unwritten);}
+ #[test]fn outside(){assert!(leaf_extents(&leaf(),12).is_none());}
+ #[test]fn internal(){let mut b=leaf();b[6]=1;assert!(leaf_extents(&b,100).is_none());}
+}
