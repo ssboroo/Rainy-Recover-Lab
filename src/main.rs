@@ -5,12 +5,24 @@ const SIGS: &[(&str, &[u8])] = &[
     ("PNG", b"\x89PNG\r\n\x1a\n"),
     ("PDF", b"%PDF-"),
     ("ZIP", b"PK\x03\x04"),
+    ("GIF87a", b"GIF87a"),
+    ("GIF89a", b"GIF89a"),
+    ("TIFF-LE", b"II\x2a\x00"),
+    ("TIFF-BE", b"MM\x00\x2a"),
+    ("7Z", b"7z\xbc\xaf\x27\x1c"),
+    ("RAR4", b"Rar!\x1a\x07\x00"),
+    ("RAR5", b"Rar!\x1a\x07\x01\x00"),
+    ("FLAC", b"fLaC"),
+    ("OGG", b"OggS"),
+    ("GZIP", b"\x1f\x8b\x08"),
 ];
 const CHUNK: usize = 1024 * 1024;
 const OVERLAP: usize = 7;
 
 fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
     let mut buf = vec![0u8; CHUNK + OVERLAP];
+    let mut buckets: [Vec<(&str, &[u8])>; 256] = std::array::from_fn(|_| Vec::new());
+    for &(name, sig) in SIGS { buckets[sig[0] as usize].push((name, sig)); }
     let mut carry = 0;
     let mut base = 0u64;
     loop {
@@ -21,7 +33,7 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
         if n == 0 { break; }
         let end = carry + n;
         for i in 0..end {
-            for &(name, sig) in SIGS {
+            for &(name, sig) in &buckets[buf[i] as usize] {
                 if i + sig.len() > carry && buf[i..end].starts_with(sig) {
                     let offset = base.checked_add(i as u64).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "offset overflow"))?;
                     emit(offset, name)?;
@@ -60,6 +72,17 @@ mod tests {
         result
     }
     #[test] fn signatures() { assert_eq!(hits(&b"abc%PDF-123PK\x03\x04"[..]), vec![(3,"PDF".into()),(11,"ZIP".into())]); }
+    #[test] fn all_signatures_match_scalar_reference() {
+        let mut data = vec![0u8; 8192];
+        let mut seed = 42u32;
+        for byte in &mut data { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); *byte = (seed >> 24) as u8; }
+        for (i, &(_, sig)) in SIGS.iter().enumerate() { let p = i * 31; data[p..p+sig.len()].copy_from_slice(sig); }
+        let mut expected = vec![];
+        for i in 0..data.len() { for &(name, sig) in SIGS { if data[i..].starts_with(sig) { expected.push((i as u64,name.to_owned())); } } }
+        expected.sort();
+        assert_eq!(hits(&data[..]), expected);
+        assert_eq!(hits(OneByte(&data)), expected);
+    }
     #[test] fn empty() { assert!(hits(&b""[..]).is_empty()); }
     #[test] fn truncated() { assert!(hits(&b"%PDF"[..]).is_empty()); }
     #[test] fn stale_buffer_not_scanned() {
