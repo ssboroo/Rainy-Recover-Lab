@@ -1,4 +1,6 @@
 mod commands;
+mod media;
+mod batch;
 mod large_scan;
 mod export;
 mod fat_index;
@@ -585,6 +587,11 @@ fn main() -> io::Result<()> {
         println!("{}", commands::HELP);
         return Ok(());
     }
+    if let [cmd, id] = rest.as_slice() {
+        if cmd == "--disk-info" {
+            return media::info(id.to_str().and_then(|s|s.parse().ok()).ok_or_else(commands::usage)?);
+        }
+    }
     let (path, options) = rest.split_last().ok_or_else(commands::usage)?;
     let large = large_scan::parse(options)?;
     let action = if large.is_none() { commands::parse(options)? } else { None };
@@ -593,7 +600,7 @@ fn main() -> io::Result<()> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
-    if large.is_some() || matches!(&action, Some(commands::Action::Export(..))) {
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Resilient(_))) {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1); // deny concurrent write/delete during verification and copy
     }

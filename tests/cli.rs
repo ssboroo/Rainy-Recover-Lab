@@ -15,6 +15,11 @@ fn read_only_commands() {
     let pdf = b"%PDF-1.7\n%%EOF";
     fs::write(&path, pdf).unwrap();
     assert!(ok(&[]).contains("found\t0\tPDF"));
+    let resilient = ok(&["--scan-resilient","512"]);
+    assert!(resilient.contains("found\t0\tPDF"));
+    assert!(resilient.contains("complete\t14\t0"));
+    assert!(!run(&["--scan-resilient","1"]).status.success());
+    assert!(!run(&["--disk-info"]).status.success());
     let large = ok(&["--scan-large"]);
     let token = large.lines().next().unwrap().split('\t').last().unwrap();
     assert_eq!(ok(&["--resume", token]), large);

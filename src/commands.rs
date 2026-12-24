@@ -2,6 +2,9 @@ use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, recovery};
 use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
 
 pub const HELP: &str = "rainy-recover IMAGE
+  --disk-info NUMBER (Windows metadata only)
+  --scan-resilient 512|4096 IMAGE
+  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
   --scan-large IMAGE
   --scan-range START LENGTH IMAGE
   --resume TOKEN IMAGE
@@ -24,6 +27,8 @@ pub fn usage() -> io::Error {
 
 pub enum Action<'a> {
     Geometry,
+    Batch(&'a str),
+    Resilient(usize),
     Volume(Option<&'a str>),
     Deleted(Option<&'a str>),
     Verify(&'a str, u64),
@@ -33,6 +38,18 @@ pub enum Action<'a> {
 pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
     Ok(Some(match args {
         [] => return Ok(None),
+        [cmd, sector] if cmd == "--scan-resilient" => match sector.to_str() {
+            Some("512") => Action::Resilient(512),
+            Some("4096") => Action::Resilient(4096),
+            _ => return Err(usage()),
+        },
+        [cmd, drive] if cmd == "--export-batch" => {
+            let d = drive.to_str().ok_or_else(usage)?;
+            if d.len()!=2 || !d.as_bytes()[0].is_ascii_alphabetic() || !d.ends_with(':') {
+                return Err(usage());
+            }
+            Action::Batch(d)
+        }
         [cmd] if cmd == "--deleted" => Action::Volume(None),
         [cmd, ext] if cmd == "--deleted" => {
             let s = ext.to_str().ok_or_else(usage)?;
@@ -72,6 +89,8 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
 
 pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) -> io::Result<()> {
     match action {
+        Action::Resilient(sector) => super::media::image(file,size,sector,out),
+        Action::Batch(drive) => super::batch::run(file,size,drive,out),
         Action::Volume(ext) => super::volume_index::list(&mut file, size, ext, out),
         Action::Geometry => {
             let mut head = vec![0; size.min(2048) as usize];
