@@ -1,7 +1,7 @@
 # RAINY RECOVER LAB
 Offline portable data recovery and SSD/NAND research platform.
 
-**Status:** Experimental read-only Rust CLI. The platform features below are roadmap items.
+**Status:** Experimental Rust CLI with read-only input. The platform features below are roadmap items.
 
 - Windows x64 portable ZIP; no installer.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
@@ -13,7 +13,7 @@ Offline portable data recovery and SSD/NAND research platform.
 ## Image analysis
 
 Build with `cargo build --release`, run `cargo test` and use `rainy-recover --help`.
-Only use authorized regular files. No physical disk acquisition or file export.
+Only use authorized regular files. No physical disk acquisition. Candidate export is experimental on Windows x64.
 
 - `rainy-recover IMAGE` streams signature candidates. See --help for identification, preview and diagnostic options.
 - `rainy-recover --geometry VOLUME_IMAGE` probes FAT32, exFAT, NTFS and ext4 at volume start.
@@ -33,3 +33,9 @@ The optional filter is a case-insensitive ASCII extension without a dot. Output 
 - NTFS follows non-sparse MFT runs within one base DATA attribute, up to 512 MiB and 65,536 retained names/directories. Fixups and parent sequence numbers are checked. Multiple directory aliases, missing ancestors and cycles are left unresolved. Attribute lists are unsupported.
 - exFAT follows active FAT links and contiguous live directories, validating entry-set checksums. Limits include 64 MiB of directory reads, 32 MiB per directory and 32 levels. Deleted folders are not followed.
 - Both readers require a volume starting at byte zero. Invalid records may be skipped. A nonzero exit means output may be partial. The TSV budget is 32 MiB.
+
+## Experimental Windows x64 candidate export
+
+Run `rainy-recover --export JPEG 4096 E: backup.img` with the **decimal** offset from a checked scan result and a separate writable destination drive. The command accepts contiguous JPEG, PNG and classic ZIP candidates up to 16 MiB. It checks the captured bytes in memory, writes a new file in the destination root, syncs and compares the bytes before publishing (for example, `Rainy-0000000000001000.jpeg`). Never supply directory-entry offsets, record IDs or cluster numbers as file offsets.
+
+The tool requires distinct Windows disk numbers for single-extent volumes and a supported storage bus. Unknown mappings, unsupported platforms, denied metadata queries and existing filenames fail closed. Keep devices connected. Use independent local disks without storage virtualization or shared backing. Interrupted writes may leave a .partial file. Filename and directory reconstruction, fragmented export and guarantees of decodability are outside this command. Do not open untrusted output automatically. Real hardware acceptance testing is pending.

@@ -6,7 +6,7 @@ pub const HELP: &str = "rainy-recover IMAGE
   --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
   --fat32-deleted VOLUME_IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
-  --verify JPEG|PNG|ZIP OFFSET IMAGE
+  --export JPEG|PNG|ZIP OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)\n  --verify JPEG|PNG|ZIP OFFSET IMAGE
   --preview-hex|--preview-text|--preview-image-info IMAGE OFFSET LENGTH
   --diagnose png|pdf|sqlite|video|zip FILE
   --repair-preview jpeg|png FILE
@@ -24,6 +24,7 @@ pub enum Action<'a> {
     Volume(Option<&'a str>),
     Deleted(Option<&'a str>),
     Verify(&'a str, u64),
+    Export(&'a str, u64, &'a str),
 }
 
 pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
@@ -45,6 +46,16 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
                 return Err(usage());
             }
             Action::Deleted(Some(s))
+        }
+        [cmd, kind, offset, drive] if cmd == "--export" => {
+            let kind = kind.to_str().ok_or_else(usage)?;
+            let drive = drive.to_str().ok_or_else(usage)?;
+            let offset = offset.to_str().and_then(|n| n.parse().ok()).ok_or_else(usage)?;
+            if !matches!(kind, "JPEG" | "PNG" | "ZIP") || drive.len() != 2
+                || !drive.as_bytes()[0].is_ascii_alphabetic() || !drive.ends_with(':') {
+                return Err(usage());
+            }
+            Action::Export(kind, offset, drive)
         }
         [cmd, kind, offset] if cmd == "--verify" => {
             let kind = kind.to_str().ok_or_else(usage)?;
@@ -68,6 +79,7 @@ pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) 
             writeln!(out, "ext4 {:?}", ext4::parse(head.get(1024..).unwrap_or_default(), size))
         }
         Action::Deleted(ext) => super::fat_index::list(&mut file, size, ext, out),
+        Action::Export(kind, offset, drive) => super::export::run(file, kind, offset, drive, out),
         Action::Verify(kind, offset) => {
             let (status, length) = super::inspect_candidate(&mut file, size, offset, kind)?;
             if status != "extent-checked" {
