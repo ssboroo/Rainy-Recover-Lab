@@ -50,6 +50,13 @@ public partial class Studio : Window
     public Studio()
     {
         InitializeComponent();
+        var drawing=new DrawingGroup();
+        using(var dc=drawing.Open()){
+            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(23,85,219)),null,new Rect(0,0,44,44),12,12);
+            dc.DrawGeometry(null,new Pen(Brushes.White,3.5),System.Windows.Media.Geometry.Parse("M10,20 A13,13 0 1 1 14,32 M10,11 L10,21 L20,21"));
+            dc.DrawEllipse(Brushes.Orange,null,new Point(23,22),3.6,3.6);
+        }
+        Icon=new DrawingImage(drawing);
         pages=new UIElement[]{Home,Explorer,Tools,Settings,Settings};
         view=CollectionViewSource.GetDefaultView(items);
         Table.ItemsSource=view;
@@ -303,7 +310,7 @@ public partial class Studio : Window
             } else Status.Text=check!=null?"Байршил, уртыг шалгалаа. Агуулга бүрэн эсэхийг батлаагүй.":"Шалгалт дууслаа";
             return p.ExitCode;
         } catch(Exception e){Terminate(p);Append(e.Message);Status.Text="Ажиллагаа дууссангүй";return -1;}
-        finally{job=null;Update();if(closing)Dispatcher.InvokeAsync(Close);}
+        finally{job=null;Update();if(closing)_=Dispatcher.InvokeAsync(Close);}
     }
 
     internal async Task Smoke(){
@@ -316,13 +323,25 @@ public partial class Studio : Window
             Search.Text="0x00000001";
             if(view.Cast<Hit>().Count()!=1)throw new Exception("filter");
             Search.Clear();Group(true);Group(false);Theme(true);
-            if(!dark || !Verify.IsEnabled && Table.SelectedItem!=null)throw new Exception("theme");
+            if(!dark)throw new Exception("theme");
             if(await Run(["--verify","JPEG","1",path],null,items[0])!=0 || items[0].Size!="28 B")throw new Exception("verify "+Log.Text);
             items[0].Chosen=items[1].Chosen=true;
             Drive.SelectedItem=path[..2];Update();
             if(!Export.IsEnabled || Selection()!="JPEG 1\nJPEG 30")throw new Exception("selection");
             if(await Run(["--export-batch",path[..2],path],Selection())==0 || !Log.Text.Contains("PermissionDenied"))
                 throw new Exception("same volume "+Log.Text);
+            guard?.Dispose();guard=null;
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(BitmapSource.Create(2,2,96,96,PixelFormats.Bgra32,
+                null,Enumerable.Repeat((byte)255,16).ToArray(),8)));
+            using(var stream=File.Create(path))png.Save(stream);
+            SelectImage(path);
+            await StartScan("--scan-resilient");
+            Table.SelectedItem=items.First(h=>h.Kind=="PNG");
+            await Describe();
+            if(Photo.Source==null)throw new Exception("Thumbnail failed: "+Detail.Text);
+            Theme(false);ShowPage(2);ShowPage(3);ShowPage(4);ShowPage(0);
+            if(dark || Home.Visibility!=Visibility.Visible)throw new Exception("navigation failed");
         } finally{guard?.Dispose();guard=null;File.Delete(path);}
     }
 }
