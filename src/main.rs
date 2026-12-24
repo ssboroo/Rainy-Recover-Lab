@@ -451,6 +451,18 @@ fn repair_candidate(kind: &str, input: &[u8]) -> io::Result<Vec<u8>> {
     Ok(output)
 }
 
+fn repair_preview(kind: &str, path: &Path) -> io::Result<()> {
+    const LIMIT: u64 = 32*1024*1024;
+    if !path.is_file() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular file required"));}
+    let file=File::open(path)?;
+    let mut input=Vec::new();
+    file.take(LIMIT+1).read_to_end(&mut input)?;
+    if input.len() as u64>LIMIT {return Err(io::Error::new(io::ErrorKind::InvalidInput,"repair size limit"));}
+    let output=repair_candidate(kind,&input)?;
+    println!("original_bytes={} candidate_bytes={} changed={} assessment=extent-checked-only",input.len(),output.len(),input!=output);
+    Ok(())
+}
+
 fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
     if !path.is_file() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular file required"));}
     let mut file=File::open(path)?;
@@ -470,6 +482,14 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--repair-preview")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --repair-preview jpeg|png FILE");
+        let kind=args.next().ok_or_else(bad)?;
+        let file=args.next().ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        return repair_preview(kind.to_str().ok_or_else(bad)?,Path::new(&file));
+    }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--diagnose")){
         args.next();
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --diagnose png|pdf|sqlite|video FILE");
