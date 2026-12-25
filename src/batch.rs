@@ -1,5 +1,32 @@
 use std::{collections::HashSet,fs::File,io::{self,Read,Write}};
 
+// Corruption detection only. Never treat an imported session as trusted.
+#[cfg(any(test,all(windows,target_pointer_width="64")))]
+pub fn session_header(identity:&str,rows:&[(String,u64)])->String {
+    let mut sum=14695981039346656037u64;
+    for (kind,offset) in rows {
+        for b in kind.bytes().chain([0]).chain(offset.to_le_bytes()) {
+            sum=(sum^u64::from(b)).wrapping_mul(1099511628211);
+        }
+    }
+    format!("RAINY2 {identity} {} {sum:016X}",rows.len())
+}
+
+#[test]
+fn saved_selection_detects_changes(){
+    let mut rows=parse(&b"JPEG 1\nPNG 8000000000000"[..],8000000000001).unwrap();
+    let header=session_header("image",&rows);
+    assert_ne!(header,session_header("other",&rows));
+    rows.reverse();
+    assert_ne!(header,session_header("image",&rows));
+    rows.reverse();
+    rows[0].1+=1;
+    assert_ne!(header,session_header("image",&rows));
+    rows[0].1-=1;
+    rows[0].0="ZIP".into();
+    assert_ne!(header,session_header("image",&rows));
+}
+
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput,"expected 1-4096 distinct supported decimal offsets")
 }
@@ -56,7 +83,7 @@ pub fn run(file:File,size:u64,drive:&str,out:&mut impl Write)->io::Result<()> {
     if input.len()>131072{return Err(invalid());}
     #[cfg(all(windows,target_pointer_width="64"))]
     {
-        let (header,body)=if input.starts_with("RAINY1 ") {
+        let (header,body)=if input.starts_with("RAINY1 ") || input.starts_with("RAINY2 ") {
             let (h,b)=input.split_once('\n').ok_or_else(invalid)?;
             (Some(h.trim_end_matches('\r')),b)
         } else {(None,input.as_str())};

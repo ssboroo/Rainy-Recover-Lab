@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'PowerShell 7.4+ required' }
+if (!(Test-Path "Cert:\CurrentUser\My\$Thumbprint")) { throw 'Signing certificate not found' }
 $cert = Get-Item "Cert:\CurrentUser\My\$Thumbprint"
 if (!$cert.HasPrivateKey -or $cert.NotAfter -lt (Get-Date)) { throw 'Code signing identity unavailable' }
 function Set-ReleaseSignature([string]$File) {
@@ -35,4 +36,14 @@ $files = @($engine,$gui,"$dir/START-MN.txt","$dir/ACCEPTANCE.json")
 $files | ForEach-Object { (Get-FileHash $_).Hash + '  ' + (Split-Path $_ -Leaf) } | Set-Content "$dir/SHA256SUMS.txt" -Encoding ascii
 $files += "$dir/SHA256SUMS.txt"
 Compress-Archive -LiteralPath $files -DestinationPath "$dir.zip"
+$check = Join-Path $dir 'archive-check'
+Expand-Archive -LiteralPath "$dir.zip" -DestinationPath $check
+foreach ($file in $files) {
+    $unpacked = Join-Path $check (Split-Path $file -Leaf)
+    if ((Get-FileHash $unpacked).Hash -ne (Get-FileHash $file).Hash) { throw 'Archive content mismatch' }
+    if ($unpacked.EndsWith('.exe')) {
+        signtool.exe verify /pa /all /v $unpacked
+        if ((Get-AuthenticodeSignature $unpacked).SignerCertificate.Thumbprint -ne $Thumbprint) { throw 'Unexpected publisher' }
+    }
+}
 Get-FileHash "$dir.zip"

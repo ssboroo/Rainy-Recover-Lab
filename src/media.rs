@@ -11,6 +11,26 @@ fn media_error(e: &io::Error) -> bool {
     { e.raw_os_error() == Some(5) }
 }
 
+#[cfg(test)]
+fn read_lab_extent(f:&mut (impl Read+Seek),size:u64,sector:usize,offset:u64,count:u64)->io::Result<Vec<u8>>{
+    if !matches!(sector,512|4096) || size%sector as u64!=0 || count==0 || count>16*1024*1024 ||
+        offset.checked_add(count).filter(|end|*end<=size).is_none(){return Err(bad());}
+        let mut block=Block([0;65536]);
+        let mut bytes=Vec::with_capacity(count as usize);
+        let mut at=offset-offset%sector as u64;
+        while at<offset+count {
+            let n=(offset+count-at).min(65536).div_ceil(sector as u64) as usize*sector;
+            if f.seek(SeekFrom::Start(at))?!=at || f.read(&mut block.0[..n])?!=n {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let begin=offset.saturating_sub(at) as usize;
+            let end=(offset+count-at).min(n as u64) as usize;
+            bytes.extend_from_slice(&block.0[begin..end]);
+            at+=n as u64;
+        }
+    Ok(bytes)
+}
+
 #[repr(align(4096))]
 struct Block([u8; 65536]);
 
@@ -168,19 +188,7 @@ mod physical {
         let (size,sector,flags)=geometry(&f)?;
         if size!=expected || flags&3!=3 || count==0 || count>16*1024*1024 ||
             offset.checked_add(count).filter(|end|*end<=size).is_none(){return Err(bad());}
-        let mut block=Block([0;65536]);
-        let mut bytes=Vec::with_capacity(count as usize);
-        let mut at=offset-offset%sector as u64;
-        while at<offset+count {
-            let n=(offset+count-at).min(65536).div_ceil(sector as u64) as usize*sector;
-            if f.seek(SeekFrom::Start(at))?!=at || f.read(&mut block.0[..n])?!=n {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            let begin=offset.saturating_sub(at) as usize;
-            let end=(offset+count-at).min(n as u64) as usize;
-            bytes.extend_from_slice(&block.0[begin..end]);
-            at+=n as u64;
-        }
+        let bytes=read_lab_extent(&mut f,size,sector,offset,count)?;
         if geometry(&f)?!=(size,sector,flags){return Err(bad());}
         crate::export::win::lab_publish(id,&drive,offset,bytes,&kind)
     }
@@ -237,6 +245,38 @@ mod tests {
             assert!(s.contains(&format!("found\t{}\tPDF",n*3)));
             assert!(s.contains("partial\t"));
             assert_eq!(f.attempts,3);
+        }
+    }
+    #[test]
+    fn lab_unaligned_extent_8tb(){
+        let size=8_000_000_000_000u64;
+        struct Device(u64,u64);
+        impl Seek for Device {
+            fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{
+                let SeekFrom::Start(n)=pos else {return Err(bad());};
+                assert_eq!(n%self.1,0);
+                self.0=n;Ok(n)
+            }
+        }
+        impl Read for Device {
+            fn read(&mut self,out:&mut[u8])->io::Result<usize>{
+                assert_eq!(out.len() as u64%self.1,0);
+                assert!(self.0+out.len() as u64<=8_000_000_000_000);
+                for (i,v) in out.iter_mut().enumerate(){*v=((self.0+i as u64)%251) as u8;}
+                self.0+=out.len() as u64;
+                Ok(out.len())
+            }
+        }
+        for sector in [512,4096] {
+            let mut dev=Device(0,sector as u64);
+            for n in [1,65535,65536,65537,131091] {
+                let start=size-n-7;
+                let bytes=read_lab_extent(&mut dev,size,sector,start,n).unwrap();
+                assert_eq!(bytes,(start..start+n).map(|v|(v%251) as u8).collect::<Vec<_>>());
+            }
+            assert!(read_lab_extent(&mut dev,size,sector,size-1,2).is_err());
+            assert!(read_lab_extent(&mut dev,size,sector,u64::MAX,2).is_err());
+            assert!(read_lab_extent(&mut Cursor::new([0;16]),size,sector,0,1).is_err());
         }
     }
     #[test]

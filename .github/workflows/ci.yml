@@ -31,6 +31,11 @@ jobs:
           $parseErrors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path tools/sign-windows.ps1).Path,[ref]$tokens,[ref]$parseErrors)
           if ($parseErrors.Count) { throw "$parseErrors" }
+          $rejected = $false
+          try {
+            & ./tools/sign-windows.ps1 -Thumbprint ('0' * 40) -TimestampUrl 'https://invalid.invalid'
+          } catch { if ($_.Exception.Message -ne 'Signing certificate not found') { throw }; $rejected = $true }
+          if (!$rejected) { throw 'Missing certificate must block signing' }
           $hash = (Get-FileHash target/release/rainy-recover.exe).Hash
           dotnet publish "-p:EngineSha256=$hash" desktop/RainyRecoverLab.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
           if ($LASTEXITCODE -ne 0) { exit 1 }

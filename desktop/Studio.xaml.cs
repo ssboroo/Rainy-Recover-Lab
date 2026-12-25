@@ -93,7 +93,7 @@ public partial class Studio : Window
                     throw new InvalidDataException("Хадгалсан ажиллагааны файл буруу байна.");
                 var data=new byte[(int)f.Length];f.ReadExactly(data);
                 var session=Encoding.UTF8.GetString(data);
-                if(!session.StartsWith("RAINY1 ") || !session.EndsWith('\n'))throw new InvalidDataException("Ажиллагааны файл дутуу байна.");
+                if(!(session.StartsWith("RAINY1 ") || session.StartsWith("RAINY2 ")) || !session.EndsWith('\n'))throw new InvalidDataException("Ажиллагааны файл дутуу байна.");
                 var dest=dlg.FileName[..2];
                 if(MessageBox.Show($"{guard.Name}\n{dest} дискэнд сэргээх үү? Өмнөх файлуудыг байт бүрээр тулгаж шалгана. Зөвхөн өөрийн үүсгэсэн ажиллагааг нээнэ үү.",
                    Title,MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;

@@ -204,9 +204,10 @@ pub(crate) mod win {
         if n==0 || n>=name.len(){return Err(denied());}
         // Identity hint, not authentication. Avoid recording the original pathname.
         let path_id=name[..n].iter().fold(14695981039346656037u64,|a,v|(a^u64::from(*v)).wrapping_mul(1099511628211));
-        let header=format!("RAINY1 {path_id:016X} {} {} {dst} {}",meta.len(),meta.last_write_time(),rows.len());
+        let identity=format!("{path_id:016X} {} {} {dst}",meta.len(),meta.last_write_time());
+        let header=crate::batch::session_header(&identity,rows);
         if let Some(h)=resume {
-            if h!=header{return Err(denied());}
+            if h!=header && h!=format!("RAINY1 {identity} {}",rows.len()){return Err(denied());}
             return Ok(());
         }
         let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|denied())?.as_nanos();
