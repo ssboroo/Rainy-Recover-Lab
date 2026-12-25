@@ -68,7 +68,7 @@
       <Border Style="{StaticResource Card}"><StackPanel>
        <TextBlock Style="{StaticResource Heading}" Text="Хайлтын горим"/>
        <TextBlock Style="{StaticResource Sub}" Text="Гүн хайлт файлын эхлэлийг илрүүлнэ. Бүртгэлийн хайлт устсан нэр болон эх хавтасны мэдээллийг харуулна."/>
-       <WrapPanel><Button x:Name="Scan" Style="{StaticResource Main}" Content="Гүн хайлт  →"/><Button x:Name="Nt" Content="NTFS / exFAT"/><Button x:Name="Fat" Content="FAT32"/><Button x:Name="Sector" Content="Сектор  512 B"/></WrapPanel>
+       <WrapPanel><Button x:Name="Scan" Style="{StaticResource Main}" Content="Гүн хайлт  →"/><Button x:Name="Nt" Content="NTFS / exFAT"/><Button x:Name="Fat" Content="FAT32"/><Button x:Name="Sector" Content="Сектор  512 B"/><Button x:Name="ResumeBatch" Content="Сэргээхээ үргэлжлүүлэх"/></WrapPanel>
       </StackPanel></Border>
      </StackPanel>
     </ScrollViewer>

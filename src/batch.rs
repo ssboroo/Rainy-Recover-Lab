@@ -61,7 +61,13 @@ pub fn run(file:File,size:u64,drive:&str,out:&mut impl Write)->io::Result<()> {
             (Some(h.trim_end_matches('\r')),b)
         } else {(None,input.as_str())};
         let rows=parse(body.as_bytes(),size)?;
-        super::export::session(&file,drive,&rows,header,&mut target,out)?;
+        if let Err(err)=super::export::session(&file,drive,&rows,header,&mut target,out) {
+            for (kind,offset) in &rows {
+                writeln!(out,"failed\t{offset}\t{kind}\t{:?}",err.kind())?;
+            }
+            out.flush()?;
+            return Err(err);
+        }
         input=body.to_owned();
     }
     execute(input.as_bytes(),size,out,|kind,offset,receipt|

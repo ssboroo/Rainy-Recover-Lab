@@ -1,0 +1,38 @@
+# Run from the repository root in PowerShell 7 with Windows SDK SignTool on PATH.
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$Thumbprint,
+    [Parameter(Mandatory)][ValidatePattern('^https://')][string]$TimestampUrl
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'PowerShell 7.4+ required' }
+$cert = Get-Item "Cert:\CurrentUser\My\$Thumbprint"
+if (!$cert.HasPrivateKey -or $cert.NotAfter -lt (Get-Date)) { throw 'Code signing identity unavailable' }
+function Set-ReleaseSignature([string]$File) {
+    signtool.exe sign /sha1 $Thumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $File
+    signtool.exe verify /pa /all /v $File
+    $signature = Get-AuthenticodeSignature $File
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $Thumbprint -or !$signature.TimeStamperCertificate) {
+        throw "Signature validation failed for $File"
+    }
+}
+cargo test
+cargo build --release
+$dir = (New-Item -ItemType Directory -Path ('signed-' + [guid]::NewGuid())).FullName
+$engine = Join-Path $dir 'rainy-recover.exe'
+Copy-Item target/release/rainy-recover.exe $engine
+Set-ReleaseSignature $engine
+$hash = (Get-FileHash $engine).Hash
+dotnet publish desktop/RainyRecoverLab.csproj "-p:EngineSha256=$hash" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $dir
+$gui = Join-Path $dir 'RainyRecoverLab.exe'
+Set-ReleaseSignature $gui
+Copy-Item desktop/START-MN.txt $dir
+python tools/binary_acceptance.py $engine > "$dir/ACCEPTANCE.json"
+$proc = Start-Process -FilePath $gui -ArgumentList '--smoke' -PassThru
+if (!$proc.WaitForExit(60000)) { $proc.Kill(); throw 'Smoke timeout' }
+if ($proc.ExitCode -ne 0) { throw 'Signed package smoke failed' }
+$files = @($engine,$gui,"$dir/START-MN.txt","$dir/ACCEPTANCE.json")
+$files | ForEach-Object { (Get-FileHash $_).Hash + '  ' + (Split-Path $_ -Leaf) } | Set-Content "$dir/SHA256SUMS.txt" -Encoding ascii
+$files += "$dir/SHA256SUMS.txt"
+Compress-Archive -LiteralPath $files -DestinationPath "$dir.zip"
+Get-FileHash "$dir.zip"

@@ -79,7 +79,7 @@ pub fn run_pinned(file:File,kind:&str,offset:u64,drive:&str,out:&mut impl Write,
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-mod win {
+pub(crate) mod win {
     use super::*;
     use std::{
         ffi::c_void, fs::OpenOptions,
@@ -176,6 +176,19 @@ mod win {
 
     pub fn run(source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
         run_pinned(source,kind,offset,drive,out,&mut super::BatchTarget::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lab_publish(id:u32,drive:&str,start:u64,bytes:Vec<u8>,kind:&str)->io::Result<()> {
+        if drive.len()!=2 || !drive.as_bytes()[0].is_ascii_alphabetic() || !drive.ends_with(':') ||
+            !crate::exportable(kind) {return Err(denied());}
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let dst=volume(&root,true)?;
+        if disk(&dst)?==id {return Err(denied());}
+        let mut reader=io::Cursor::new(bytes);
+        let length=candidate(&mut reader,kind,0)?;
+        let path=format!(r"{dst}\Rainy-lab-{id}-{start:016X}.{}",kind.to_ascii_lowercase());
+        publish(&path,&mut reader,0,length,kind)
     }
 
     pub fn session(source:&File,drive:&str,rows:&[(String,u64)],resume:Option<&str>,pin:&mut BatchTarget,out:&mut impl Write)->io::Result<()> {

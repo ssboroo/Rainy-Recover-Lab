@@ -153,6 +153,38 @@ mod physical {
         println!("disk\t{id}\t{size}\t{sector}\t{}\t{}",flags&1!=0,flags&2!=0);
         Ok(())
     }
+    #[cfg(all(test,target_pointer_width="64"))]
+    #[test]
+    #[ignore = "offline read-only authorized lab disk and dedicated output drive required"]
+    fn lab_recover_known_extent()->io::Result<()> {
+        let arg=|k|std::env::var(k).map_err(|_|io::Error::other("missing lab parameter"));
+        let id=arg("RAINY_LAB_DISK")?.parse::<u32>().map_err(|_|bad())?;
+        let offset=arg("RAINY_LAB_OFFSET")?.parse::<u64>().map_err(|_|bad())?;
+        let count=arg("RAINY_LAB_BYTES")?.parse::<u64>().map_err(|_|bad())?;
+        let expected=arg("RAINY_LAB_SIZE")?.parse::<u64>().map_err(|_|bad())?;
+        let drive=arg("RAINY_LAB_DEST")?;
+        let kind=arg("RAINY_LAB_KIND")?;
+        let mut f=open(id,true)?;
+        let (size,sector,flags)=geometry(&f)?;
+        if size!=expected || flags&3!=3 || count==0 || count>16*1024*1024 ||
+            offset.checked_add(count).filter(|end|*end<=size).is_none(){return Err(bad());}
+        let mut block=Block([0;65536]);
+        let mut bytes=Vec::with_capacity(count as usize);
+        let mut at=offset-offset%sector as u64;
+        while at<offset+count {
+            let n=(offset+count-at).min(65536).div_ceil(sector as u64) as usize*sector;
+            if f.seek(SeekFrom::Start(at))?!=at || f.read(&mut block.0[..n])?!=n {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let begin=offset.saturating_sub(at) as usize;
+            let end=(offset+count-at).min(n as u64) as usize;
+            bytes.extend_from_slice(&block.0[begin..end]);
+            at+=n as u64;
+        }
+        if geometry(&f)?!=(size,sector,flags){return Err(bad());}
+        crate::export::win::lab_publish(id,&drive,offset,bytes,&kind)
+    }
+
     // No production raw acquisition until independent safety acceptance.
     #[cfg(test)]
     #[test]
@@ -205,6 +237,19 @@ mod tests {
             assert!(s.contains(&format!("found\t{}\tPDF",n*3)));
             assert!(s.contains("partial\t"));
             assert_eq!(f.attempts,3);
+        }
+    }
+    #[test]
+    fn simulated_8tb_tail_fault(){
+        let size=8_000_000_000_000u64;
+        for sector in [512usize,4096] {
+            let start=size-2*sector as u64;
+            let input=Fault{bytes:Cursor::new(vec![]),from:start,end:start+sector as u64,attempts:0,once:false};
+            let mut stream=Stream{input,block:Block([0;65536]),pos:start,size,sector,gap:None,consecutive:0,fallback_end:0};
+            assert_eq!(stream.read(&mut [0;8192]).unwrap(),0);
+            assert_eq!(stream.gap,Some((start,sector)));
+            assert_eq!(stream.input.attempts,3);
+            assert_eq!(stream.pos,size-sector as u64);
         }
     }
     #[test]

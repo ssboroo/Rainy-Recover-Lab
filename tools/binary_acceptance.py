@@ -35,6 +35,9 @@ with tempfile.TemporaryDirectory() as folder:
         raise RuntimeError("Replay mismatch")
     if "readable\t65533\tJPEG\t28" not in run("--verify", "JPEG", "65533"):
         raise RuntimeError("Extent mismatch")
+    if "assembled\tJPEG\t28" not in run("--fragments", "JPEG", "65533:12,65545:16", "CHECK"):
+        raise RuntimeError("Fragment mismatch")
+    run("--fragments", "JPEG", "65533:12,65544:16", "CHECK", success=False)
     run("--verify", "JPEG", "65534", success=False)
     run("--resume", "invalid", success=False)
 

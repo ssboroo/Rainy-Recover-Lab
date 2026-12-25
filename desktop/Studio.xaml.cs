@@ -82,6 +82,24 @@ public partial class Studio : Window
         Drive.SelectionChanged+=(_,_)=>Update();
         Open.Click+=(_,_)=>{var d=new OpenFileDialog{Filter="Дискний дүрс|*.img;*.raw;*.dd;*.bin|Бүх файл|*.*"};
             if(d.ShowDialog()==true)try{SelectImage(d.FileName);}catch(Exception e){Status.Text=e.Message;}};
+        ResumeBatch.Click+=async (_,_)=>{
+            if(guard==null || job!=null)return;
+            var dlg=new OpenFileDialog{Filter="Хадгалсан ажиллагаа|*.rrsession"};
+            if(dlg.ShowDialog()!=true)return;
+            try {
+                using var f=File.OpenRead(dlg.FileName);
+                if(f.Length is <1 or >131072 || !Path.IsPathFullyQualified(dlg.FileName) || dlg.FileName[1]!=':')
+                    throw new InvalidDataException("Хадгалсан ажиллагааны файл буруу байна.");
+                var data=new byte[(int)f.Length];f.ReadExactly(data);
+                var session=Encoding.UTF8.GetString(data);
+                if(!session.StartsWith("RAINY1 ") || !session.EndsWith('\n'))throw new InvalidDataException("Ажиллагааны файл дутуу байна.");
+                var dest=dlg.FileName[..2];
+                if(MessageBox.Show($"{guard.Name}\n{dest} дискэнд сэргээх үү? Өмнөх файлуудыг байт бүрээр тулгаж шалгана. Зөвхөн өөрийн үүсгэсэн ажиллагааг нээнэ үү.",
+                   Title,MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+                saved=0;ShowPage(2);
+                await Run(["--export-batch",dest,guard.Name],session.TrimEnd('\r','\n'));
+            } catch(Exception ex){Status.Text=ex.Message;}
+        };
         Scan.Click+=async (_,_)=>await StartScan("--scan-resilient");
         Nt.Click+=async (_,_)=>await StartScan("--deleted");
         Fat.Click+=async (_,_)=>await StartScan("--fat32-deleted");
@@ -147,7 +165,7 @@ public partial class Studio : Window
         bool idle=job==null;
         Stop.IsEnabled=!idle;
         Open.IsEnabled=Sector.IsEnabled=SetSector.IsEnabled=Probe.IsEnabled=Diagnose.IsEnabled=Repair.IsEnabled=idle;
-        Nt.IsEnabled=Fat.IsEnabled=Scan.IsEnabled=Geometry.IsEnabled=idle && guard!=null;
+        ResumeBatch.IsEnabled=Nt.IsEnabled=Fat.IsEnabled=Scan.IsEnabled=Geometry.IsEnabled=idle && guard!=null;
         Verify.IsEnabled=idle && Table.SelectedItem is Hit { CanSave:true };
         Export.IsEnabled=idle && selected>0 && Drive.SelectedIndex>=0;
         Table.IsEnabled=All.IsEnabled=idle;
@@ -258,12 +276,12 @@ public partial class Studio : Window
                     Progress.Value=1000*pos/total;
                 Status.Text=$"Хайж байна   {Progress.Value/10:F1}%   /   {items.Count} файл   /   Уншаагүй {bad}";Update();return;
             case "exported-candidate" when operation=="--export-batch" && f.Length==4:
+                saved++;
                 var stem=Path.GetFileNameWithoutExtension(f[1]);
                 if(stem.StartsWith("Rainy-",StringComparison.Ordinal) &&
                    long.TryParse(stem.AsSpan(6),System.Globalization.NumberStyles.HexNumber,
                        System.Globalization.CultureInfo.InvariantCulture,out var written) &&
                    items.FirstOrDefault(h=>h.Offset==written && h.Chosen) is Hit done){
-                    saved++;
                     done.State="Хадгалсан";
                     if(long.TryParse(f[2],out var bytes))done.Size=Bytes(bytes);
                     done.Chosen=false;
