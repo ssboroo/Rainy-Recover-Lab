@@ -42,6 +42,19 @@ static class Program
         }
         bool smoke=args is ["--smoke"];
         try {
+            using var engine=File.Open(Path.Combine(AppContext.BaseDirectory,"rainy-recover.exe"),
+                FileMode.Open,FileAccess.Read,FileShare.Read);
+            var digest=System.Reflection.CustomAttributeExtensions
+                .GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(Program).Assembly)
+                .SingleOrDefault(a=>a.Key=="EngineSha256")?.Value;
+            var actual=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(engine));
+#if DEBUG
+            digest=string.IsNullOrEmpty(digest) ? actual : digest;
+#endif
+            if(!actual.Equals(digest,StringComparison.OrdinalIgnoreCase)) {
+                if(!smoke) MessageBox.Show("Хөдөлгүүрийн файл тохирохгүй байна. Нэг багцаас хоёр EXE файлыг дахин задлаарай.","RAINY RECOVER LAB");
+                return 23;
+            }
             var app = new Application();
             var window = new Studio();
             if(smoke) window.Loaded+=async (_,_)=>{

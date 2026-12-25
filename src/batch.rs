@@ -50,8 +50,9 @@ fn execute(input:impl Read,size:u64,out:&mut impl Write,
 }
 
 pub fn run(file:File,size:u64,drive:&str,out:&mut impl Write)->io::Result<()> {
+    let mut target=super::export::BatchTarget::default();
     execute(io::stdin().lock(),size,out,|kind,offset,receipt|
-        super::export::run(file.try_clone()?,kind,offset,drive,receipt))
+        super::export::run_pinned(file.try_clone()?,kind,offset,drive,receipt,&mut target))
 }
 
 #[cfg(test)]

@@ -71,3 +71,17 @@ These commands discover signature starts sequentially without seeking to check e
 Output is TSV. Retain found rows only after the corresponding checkpoint or complete line. Discard uncommitted rows before restarting. Save output only on a separate safe disk. Each segment covers at most 256 MiB. A failed read stops the scan without committing that segment. Resume checks path hash, size and modification time, not file contents. Use the same binary and immutable image. No bad sectors are filled or skipped.
 
 Use --verify on individual JPEG, PNG, ZIP, WAV, WEBP or AVI offsets before export. Image capacity and individual candidate limits differ. The 4 GiB candidate limit remains. Synthetic tests exercise the end of 8 TB and 8 TiB images, not full physical media.
+
+### Windows x64 candidate build (PowerShell, repository root)
+
+```powershell
+cargo build --release
+if ($LASTEXITCODE) { throw "Engine build failed" }
+$hash = (Get-FileHash target/release/rainy-recover.exe).Hash
+dotnet publish desktop/RainyRecoverLab.csproj "-p:EngineSha256=$hash" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
+if ($LASTEXITCODE) { throw "Desktop build failed" }
+Copy-Item target/release/rainy-recover.exe,desktop/START-MN.txt portable/
+python tools/binary_acceptance.py portable/rainy-recover.exe
+```
+
+Release GUI builds require the matching CLI. The embedded digest checks pairing, not publisher identity. CI exercises a mismatched engine, the GUI and synthetic images, then packages test evidence and checksums. Compare checksums against the trusted CI log. This unsigned candidate does not certify physical media acquisition or recovery on real hardware.

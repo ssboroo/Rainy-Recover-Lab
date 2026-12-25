@@ -43,7 +43,34 @@ fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-pub use win::run;
+pub use win::{run,run_pinned};
+
+#[derive(Default)]
+pub struct BatchTarget(Option<(String,u32,u32)>);
+impl BatchTarget {
+    fn check(&mut self, guid:&str, source:u32, target:u32) -> io::Result<()> {
+        let current=(guid.to_owned(),source,target);
+        if source==target || self.0.get_or_insert_with(||current.clone())!=&current {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,"unsafe or changed disk mapping"));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn reject_batch_remapping() {
+    let mut pin=BatchTarget::default();
+    pin.check("A",1,2).unwrap();
+    pin.check("A",1,2).unwrap();
+    for args in [("B",1,2),("A",1,3),("A",3,2),("A",1,1)] {
+        assert!(pin.check(args.0,args.1,args.2).is_err());
+    }
+}
+
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+pub fn run_pinned(file:File,kind:&str,offset:u64,drive:&str,out:&mut impl Write,_:&mut BatchTarget)->io::Result<()> {
+    run(file,kind,offset,drive,out)
+}
 
 #[cfg(all(windows, target_pointer_width = "64"))]
 mod win {
@@ -141,7 +168,11 @@ mod win {
         Ok(())
     }
 
-    pub fn run(mut source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
+    pub fn run(source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
+        run_pinned(source,kind,offset,drive,out,&mut super::BatchTarget::default())
+    }
+
+    pub fn run_pinned(mut source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write, pin:&mut super::BatchTarget) -> io::Result<()> {
         let root = OpenOptions::new().access_mode(0).custom_flags(0x02000000)
             .open(format!("{drive}\\"))?;
         let src = volume(&source,false)?;
@@ -150,7 +181,7 @@ mod win {
         let length = candidate(&mut source,kind,offset)?;
         let src_id = disk(&src)?;
         let dst_id = disk(&dst)?;
-        if src_id == dst_id { return Err(denied()); }
+        pin.check(&dst,src_id,dst_id)?;
         let name = format!("Rainy-{offset:016X}.{}", kind.to_ascii_lowercase());
         let path = format!(r"{dst}\{name}");
         publish(&path,&mut source,offset,length,kind)?;
