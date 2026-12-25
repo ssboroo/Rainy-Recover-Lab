@@ -4,7 +4,7 @@ use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
 pub const HELP: &str = "rainy-recover IMAGE
   --disk-info NUMBER (Windows metadata only)
   --scan-resilient 512|4096 IMAGE
-  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
+  --fragments KIND OFFSET:LENGTH,OFFSET:LENGTH CHECK|DRIVE IMAGE\n  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
   --scan-large IMAGE
   --scan-range START LENGTH IMAGE
   --resume TOKEN IMAGE
@@ -28,6 +28,7 @@ pub fn usage() -> io::Error {
 pub enum Action<'a> {
     Geometry,
     Batch(&'a str),
+    Fragments(&'a str,&'a str,&'a str),
     Resilient(usize),
     Volume(Option<&'a str>),
     Deleted(Option<&'a str>),
@@ -43,6 +44,14 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
             Some("4096") => Action::Resilient(4096),
             _ => return Err(usage()),
         },
+        [cmd,k,m,d] if cmd=="--fragments" => {
+            let k=k.to_str().ok_or_else(usage)?;
+            let d=d.to_str().ok_or_else(usage)?;
+            if !super::exportable(k) || !(d=="CHECK" || (d.len()==2 && d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(':'))) {
+                return Err(usage());
+            }
+            Action::Fragments(k,m.to_str().ok_or_else(usage)?,d)
+        }
         [cmd, drive] if cmd == "--export-batch" => {
             let d = drive.to_str().ok_or_else(usage)?;
             if d.len()!=2 || !d.as_bytes()[0].is_ascii_alphabetic() || !d.ends_with(':') {
@@ -90,6 +99,16 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
 pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) -> io::Result<()> {
     match action {
         Action::Resilient(sector) => super::media::image(file,size,sector,out),
+        Action::Fragments(kind,map,drive)=>{
+            let mut chain=super::fragments::Chain::new(file.try_clone()?,size,map)?;
+            let n=super::export::candidate(&mut chain,kind,0)?;
+            if n!=chain.len {return Err(io::Error::new(io::ErrorKind::InvalidData,"fragment length mismatch"));}
+            if drive=="CHECK" {return writeln!(out,"assembled\t{kind}\t{n}");}
+            #[cfg(all(windows,target_pointer_width="64"))]
+            return super::export::assembled(file,chain,kind,map,drive,out);
+            #[cfg(not(all(windows,target_pointer_width="64")))]
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         Action::Batch(drive) => super::batch::run(file,size,drive,out),
         Action::Volume(ext) => super::volume_index::list(&mut file, size, ext, out),
         Action::Geometry => {

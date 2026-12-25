@@ -51,7 +51,20 @@ fn execute(input:impl Read,size:u64,out:&mut impl Write,
 
 pub fn run(file:File,size:u64,drive:&str,out:&mut impl Write)->io::Result<()> {
     let mut target=super::export::BatchTarget::default();
-    execute(io::stdin().lock(),size,out,|kind,offset,receipt|
+    let mut input=String::new();
+    io::stdin().lock().take(131073).read_to_string(&mut input)?;
+    if input.len()>131072{return Err(invalid());}
+    #[cfg(all(windows,target_pointer_width="64"))]
+    {
+        let (header,body)=if input.starts_with("RAINY1 ") {
+            let (h,b)=input.split_once('\n').ok_or_else(invalid)?;
+            (Some(h.trim_end_matches('\r')),b)
+        } else {(None,input.as_str())};
+        let rows=parse(body.as_bytes(),size)?;
+        super::export::session(&file,drive,&rows,header,&mut target,out)?;
+        input=body.to_owned();
+    }
+    execute(input.as_bytes(),size,out,|kind,offset,receipt|
         super::export::run_pinned(file.try_clone()?,kind,offset,drive,receipt,&mut target))
 }
 

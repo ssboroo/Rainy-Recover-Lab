@@ -4,6 +4,7 @@ fn exportable(kind:&str)->bool {
     matches!(kind,"JPEG"|"PNG"|"ZIP"|"WAV"|"WEBP"|"AVI")
 }
 mod media;
+mod fragments;
 mod batch;
 mod large_scan;
 mod export;
@@ -605,7 +606,7 @@ fn main() -> io::Result<()> {
     let mut options = File::options();
     options.read(true);
     #[cfg(windows)]
-    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Resilient(_))) {
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::Resilient(_))) {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1); // deny concurrent write/delete during verification and copy
     }

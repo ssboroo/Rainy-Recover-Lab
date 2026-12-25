@@ -43,7 +43,7 @@ fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-pub use win::{run,run_pinned};
+pub use win::{run,run_pinned,assembled,session};
 
 #[cfg(not(any(test,all(windows,target_pointer_width="64"))))]
 #[derive(Default)]
@@ -178,6 +178,46 @@ mod win {
         run_pinned(source,kind,offset,drive,out,&mut super::BatchTarget::default())
     }
 
+    pub fn session(source:&File,drive:&str,rows:&[(String,u64)],resume:Option<&str>,pin:&mut BatchTarget,out:&mut impl Write)->io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let src=volume(source,false)?;
+        let dst=volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst){return Err(denied());}
+        pin.check(&dst,disk(&src)?,disk(&dst)?)?;
+        let meta=source.metadata()?;
+        let mut name=vec![0u16;32768];
+        let n=unsafe{GetFinalPathNameByHandleW(source.as_raw_handle(),name.as_mut_ptr(),32768,1)} as usize;
+        if n==0 || n>=name.len(){return Err(denied());}
+        // Identity hint, not authentication. Avoid recording the original pathname.
+        let path_id=name[..n].iter().fold(14695981039346656037u64,|a,v|(a^u64::from(*v)).wrapping_mul(1099511628211));
+        let header=format!("RAINY1 {path_id:016X} {} {} {dst} {}",meta.len(),meta.last_write_time(),rows.len());
+        if let Some(h)=resume {
+            if h!=header{return Err(denied());}
+            return Ok(());
+        }
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|denied())?.as_nanos();
+        let path=format!(r"{dst}\Rainy-{stamp}.rrsession");
+        let mut file=OpenOptions::new().write(true).create_new(true).share_mode(0).open(&path)?;
+        writeln!(file,"{header}")?;
+        for (kind,offset) in rows {writeln!(file,"{kind} {offset}")?;}
+        file.sync_all()?;
+        writeln!(out,"session\t{path}")?;
+        out.flush()
+    }
+
+    pub fn assembled(source:File,mut chain:crate::fragments::Chain<File>,kind:&str,map:&str,drive:&str,out:&mut impl Write)->io::Result<()> {
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let src=volume(&source,false)?;
+        let dst=volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst) || disk(&src)?==disk(&dst)? {return Err(denied());}
+        let first=map.split(':').next().unwrap().parse::<u64>().map_err(|_|denied())?;
+        let path=format!(r"{dst}\Rainy-parts-{first:016X}.{}",kind.to_ascii_lowercase());
+        let len=chain.len;
+        publish(&path,&mut chain,0,len,kind)?;
+        writeln!(out,"assembled-candidate\t{path}\t{len}")
+    }
+
     pub fn run_pinned(mut source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write, pin:&mut super::BatchTarget) -> io::Result<()> {
         let root = OpenOptions::new().access_mode(0).custom_flags(0x02000000)
             .open(format!("{drive}\\"))?;
@@ -190,7 +230,21 @@ mod win {
         pin.check(&dst,src_id,dst_id)?;
         let name = format!("Rainy-{offset:016X}.{}", kind.to_ascii_lowercase());
         let path = format!(r"{dst}\{name}");
-        publish(&path,&mut source,offset,length,kind)?;
+        // Replaying an identical selection reuses only byte-identical completed files.
+        if std::path::Path::new(&path).try_exists()? {
+            use std::os::windows::fs::MetadataExt;
+            let mut existing=OpenOptions::new().read(true).share_mode(1)
+                .custom_flags(0x00200000).open(&path)?;
+            let meta=existing.metadata()?;
+            if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || volume(&existing,false)?!=dst {
+                return Err(denied());
+            }
+            compare(&mut source,offset,&mut existing,length).map_err(|e|
+                if e.kind()==io::ErrorKind::InvalidData {io::Error::from(io::ErrorKind::AlreadyExists)} else {e})?;
+            writeln!(out,"reused\t{offset}\t{kind}")?;
+        } else {
+            publish(&path,&mut source,offset,length,kind)?;
+        }
         writeln!(out, "exported-candidate\t{path}\t{}\tdisk={dst_id}",length)
     }
 
@@ -233,6 +287,16 @@ const JPEG: &[u8] = &[255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,
 mod tests {
     use super::*;
     use std::io::Cursor;
+    #[test]
+    fn split_jpeg_reassembles_exactly(){
+        let mut image=JPEG[12..].to_vec();
+        image.extend_from_slice(b"gap!");
+        image.extend_from_slice(&JPEG[..12]);
+        let mut chain=crate::fragments::Chain::new(Cursor::new(image),32,"20:12,0:16").unwrap();
+        assert_eq!(candidate(&mut chain,"JPEG",0).unwrap(),28);
+        compare(&mut chain,0,&mut Cursor::new(JPEG),28).unwrap();
+    }
+
     #[test]
     fn export_excludes_surrounding_bytes() {
         let jpg = JPEG;
