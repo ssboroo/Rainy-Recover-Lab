@@ -257,7 +257,30 @@ public partial class Studio : Window
                 if(f.Length==3 && double.TryParse(f[1],out var pos) && double.TryParse(f[2],out var total) && total>0)
                     Progress.Value=1000*pos/total;
                 Status.Text=$"Хайж байна   {Progress.Value/10:F1}%   /   {items.Count} файл   /   Уншаагүй {bad}";Update();return;
-            case "exported-candidate":saved++;break;
+            case "exported-candidate" when operation=="--export-batch" && f.Length==4:
+                var stem=Path.GetFileNameWithoutExtension(f[1]);
+                if(stem.StartsWith("Rainy-",StringComparison.Ordinal) &&
+                   long.TryParse(stem.AsSpan(6),System.Globalization.NumberStyles.HexNumber,
+                       System.Globalization.CultureInfo.InvariantCulture,out var written) &&
+                   items.FirstOrDefault(h=>h.Offset==written && h.Chosen) is Hit done){
+                    saved++;
+                    done.State="Хадгалсан";
+                    if(long.TryParse(f[2],out var bytes))done.Size=Bytes(bytes);
+                    done.Chosen=false;
+                }
+                break;
+            case "failed" when operation=="--export-batch" && f.Length==4:
+                if(long.TryParse(f[1],out var failedAt) &&
+                   items.FirstOrDefault(h=>h.Offset==failedAt && h.Kind==f[2]) is Hit failed){
+                    failed.State=f[3] switch {
+                        "AlreadyExists"=>"Файл байна",
+                        "PermissionDenied"=>"Хориглосон",
+                        "InvalidData"=>"Бүтэц дутуу",
+                        _=>"Хадгалаагүй"
+                    };
+                    failed.Notify();
+                }
+                break;
             case "readable" when check!=null && f.Length==4 && long.TryParse(f[3],out var size):
                 check.Size=Bytes(size);check.State="Шалгасан";check.Notify();
                 if(Table.SelectedItem==check)Detail.Text=check.Name+"\n"+check.Kind+"   ·   "+check.Size+"\n\n"+check.Folder;
@@ -330,6 +353,11 @@ public partial class Studio : Window
             if(!Export.IsEnabled || Selection()!="JPEG 1\nJPEG 30")throw new Exception("selection");
             if(await Run(["--export-batch",path[..2],path],Selection())==0 || !Log.Text.Contains("PermissionDenied"))
                 throw new Exception("same volume "+Log.Text);
+            if(items[0].State!="Хориглосон" || selected!=2)throw new Exception("failure receipt");
+            operation="--export-batch";
+            Receive("exported-candidate\tD:\\Rainy-000000000000001E.jpeg\t28\tdisk=2",null);
+            if(saved!=1 || selected!=1 || items[1].State!="Хадгалсан" || Selection()!="JPEG 1")
+                throw new Exception("retry selection");
             guard?.Dispose();guard=null;
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(BitmapSource.Create(2,2,96,96,PixelFormats.Bgra32,

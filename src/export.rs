@@ -45,8 +45,14 @@ fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
 #[cfg(all(windows, target_pointer_width = "64"))]
 pub use win::{run,run_pinned};
 
+#[cfg(not(any(test,all(windows,target_pointer_width="64"))))]
+#[derive(Default)]
+pub struct BatchTarget;
+
+#[cfg(any(test,all(windows,target_pointer_width="64")))]
 #[derive(Default)]
 pub struct BatchTarget(Option<(String,u32,u32)>);
+#[cfg(any(test,all(windows,target_pointer_width="64")))]
 impl BatchTarget {
     fn check(&mut self, guid:&str, source:u32, target:u32) -> io::Result<()> {
         let current=(guid.to_owned(),source,target);
