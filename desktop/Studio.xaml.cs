@@ -17,6 +17,7 @@ public sealed class Hit : INotifyPropertyChanged
     public required string Kind {get;init;}
     public required string Name {get;init;}
     public string Folder {get;init;}="Зам тодорхойгүй";
+    public long Entry {get;init;}=-1;
     public long Offset {get;init;}=-1;
     public string Size {get;set;}="—";
     public string State {get;set;}="Илэрсэн";
@@ -122,6 +123,8 @@ public partial class Studio : Window
             selecting=true;foreach(var h in rows)h.Chosen=value;selecting=false;Update();
         };
         Table.SelectionChanged+=async (_,_)=>await Describe();
+        ChainCheck.Click+=async (_,_)=>await RecoverChain(false);
+        ChainSave.Click+=async (_,_)=>await RecoverChain(true);
         Verify.Click+=async (_,_)=>{
             if(guard==null || Table.SelectedItem is not Hit h || !h.CanSave)return;
             int rc=await Run(["--verify",h.Kind,h.Offset.ToString(),guard.Name],null,h);
@@ -161,11 +164,31 @@ public partial class Studio : Window
             "1. Дүрс файл нээж хайлтын горим сонгоно.\n\n2. Гүн хайлт JPEG, PNG, ZIP, WAV, WEBP, AVI илрүүлнэ. Бүртгэлийн хайлт файлын нэр, хавтсыг харуулна. Бүртгэлийн дугаарыг файлын байт хаяг гэж ашиглахгүй.\n\n3. Файлуудаа чагталж тусдаа диск сонгоно. Хадгалах хязгаар нэг файлд 4 GiB. Тасарсан файл .partial өргөтгөлтэй үлдэж болно.\n\n4. Хэрэгслүүд цэснээс ажиллагааны бүртгэлийг үзнэ. Физик дискний шууд уншилт, RAID, NAND одоогоор идэвхгүй.":
             $"Харагдац     {(dark?"Бараан":"Цайвар")}\n\nСекторын хэмжээ     {sector} байт\n\nЭх файл     Зөвхөн унших\n\nЗураг үзэх хязгаар     16 MiB, 24 мегапиксел\n\nСонголтууд зөвхөн энэ удаагийн ажиллагаанд хадгалагдана.";
     }
+    async Task RecoverChain(bool save){
+        if(guard==null || job!=null || Table.SelectedItem is not Hit {Entry:>=0} item)return;
+        var dest="CHECK";
+        if(save){
+            if(Drive.SelectedItem is not string drive)return;
+            dest=drive;
+            if(MessageBox.Show($"{item.Name}\n{dest} дискэнд нэгтгэж хадгалах уу? Хуучин холбоос өөр файлын өгөгдлийг зааж болзошгүй.",
+                Title,MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        }
+        int rc=await Run(["--fat-chain",item.Entry.ToString(),dest,guard.Name]);
+        if(rc==0){
+            item.State=save?"Хадгалсан":"Холбоос олдсон";
+            item.Notify();
+            Status.Text=save?"Нэгтгэсэн файлыг хадгаллаа. Агуулгыг шалгана уу.":"Холбоос болон файлын урт таарлаа. Агуулга баталгаажаагүй.";
+        }else Status.Text="Нэгтгэж чадсангүй. Хэрэгслүүд цэснээс бүртгэлийг шалгана уу.";
+    }
     void Update(){
         bool idle=job==null;
         Stop.IsEnabled=!idle;
         Open.IsEnabled=Sector.IsEnabled=SetSector.IsEnabled=Probe.IsEnabled=Diagnose.IsEnabled=Repair.IsEnabled=idle;
         ResumeBatch.IsEnabled=Nt.IsEnabled=Fat.IsEnabled=Scan.IsEnabled=Geometry.IsEnabled=idle && guard!=null;
+        bool chain=Table.SelectedItem is Hit {Entry:>=0};
+        ChainSave.Visibility=ChainCheck.Visibility=chain?Visibility.Visible:Visibility.Collapsed;
+        ChainCheck.IsEnabled=idle && chain;
+        ChainSave.IsEnabled=idle && chain && Drive.SelectedIndex>=0;
         Verify.IsEnabled=idle && Table.SelectedItem is Hit { CanSave:true };
         Export.IsEnabled=idle && selected>0 && Drive.SelectedIndex>=0;
         Table.IsEnabled=All.IsEnabled=idle;
@@ -212,6 +235,7 @@ public partial class Studio : Window
         preview?.Cancel();Photo.Source=null;Hex.Text="";Detail.Text="";Update();
         if(Table.SelectedItem is not Hit h || guard==null)return;
         Detail.Text=h.Name+"\n"+h.Kind+"   ·   "+h.Size+"\n\n"+h.Folder;
+        if(h.Entry>=0){Detail.Text+="\n\nFAT32 · Хоёр буюу түүнээс олон кластертай файлын холбоосыг шалгана. Доороос өөр диск сонгоно уу.";return;}
         if(!h.CanSave){Detail.Text+="\n\nФайлын бүртгэл. Өгөгдлийн байрлал батлагдаагүй.";return;}
         Detail.Text+=$"\n\nБайт хаяг   {h.Offset:N0}";
         var token=new CancellationTokenSource(TimeSpan.FromSeconds(6));
@@ -262,7 +286,7 @@ public partial class Studio : Window
             Add(new Hit{Name=f[3],Folder=f[2]=="?"?"Зам тодорхойгүй":f[2],Kind=f[1],State=f[0]});return;
         }
         if(operation=="--fat32-deleted" && f.Length==6 && f[0]!="extension"){
-            Add(new Hit{Name=f[2],Folder=f[1],Kind=f[0],Size=long.TryParse(f[3],out var len)?Bytes(len):"—",State="FAT32"});return;
+            Add(new Hit{Name=f[2],Folder=f[1],Kind=f[0],Size=long.TryParse(f[3],out var len)?Bytes(len):"—",State="FAT32",Entry=(f[0].ToUpperInvariant() is "JPG" or "JPE" or "PNG" or "ZIP" or "WAV" or "AVI") && long.TryParse(f[4],out var entry)?entry:-1});return;
         }
         switch(f[0]){
             case "found" when f.Length==3:
@@ -386,6 +410,10 @@ public partial class Studio : Window
             Table.SelectedItem=items.First(h=>h.Kind=="PNG");
             await Describe();
             if(Photo.Source==null)throw new Exception("Thumbnail failed: "+Detail.Text);
+            Clear();operation="--fat32-deleted";
+            Receive("JPG\t/DCIM/\t?HOTO.JPG\t600\t630784\t8",null);
+            Table.SelectedItem=items.Single();Update();
+            if(!ChainCheck.IsEnabled || items[0].Entry!=630784 || items[0].CanSave)throw new Exception("FAT32 UI");
             Theme(false);ShowPage(2);ShowPage(3);ShowPage(4);ShowPage(0);
             if(dark || Home.Visibility!=Visibility.Visible)throw new Exception("navigation failed");
         } finally{guard?.Dispose();guard=null;File.Delete(path);}

@@ -4,7 +4,7 @@ use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
 pub const HELP: &str = "rainy-recover IMAGE
   --disk-info NUMBER (Windows metadata only)
   --scan-resilient 512|4096 IMAGE
-  --fragments KIND OFFSET:LENGTH,OFFSET:LENGTH CHECK|DRIVE IMAGE\n  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
+  --fat-chain ENTRY_OFFSET CHECK|DRIVE VOLUME_IMAGE\n  --fragments KIND OFFSET:LENGTH,OFFSET:LENGTH CHECK|DRIVE IMAGE\n  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
   --scan-large IMAGE
   --scan-range START LENGTH IMAGE
   --resume TOKEN IMAGE
@@ -28,6 +28,7 @@ pub fn usage() -> io::Error {
 pub enum Action<'a> {
     Geometry,
     Batch(&'a str),
+    FatChain(u64,&'a str),
     Fragments(&'a str,&'a str,&'a str),
     Resilient(usize),
     Volume(Option<&'a str>),
@@ -44,6 +45,13 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
             Some("4096") => Action::Resilient(4096),
             _ => return Err(usage()),
         },
+        [cmd,entry,d] if cmd=="--fat-chain"=>{
+            let d=d.to_str().ok_or_else(usage)?;
+            if !(d=="CHECK" || (d.len()==2 && d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(':'))) {
+                return Err(usage());
+            }
+            Action::FatChain(entry.to_str().and_then(|s|s.parse().ok()).ok_or_else(usage)?,d)
+        }
         [cmd,k,m,d] if cmd=="--fragments" => {
             let k=k.to_str().ok_or_else(usage)?;
             let d=d.to_str().ok_or_else(usage)?;
@@ -99,6 +107,10 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
 pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) -> io::Result<()> {
     match action {
         Action::Resilient(sector) => super::media::image(file,size,sector,out),
+        Action::FatChain(entry,drive)=>{
+            let (kind,map)=super::fat_index::chain(&mut file,size,entry)?;
+            run(Action::Fragments(kind,&map,drive),file,size,out)
+        }
         Action::Fragments(kind,map,drive)=>{
             let mut chain=super::fragments::Chain::new(file.try_clone()?,size,map)?;
             let n=super::export::candidate(&mut chain,kind,0)?;

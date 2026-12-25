@@ -91,3 +91,52 @@ pub fn list(
     }
     out.flush()
 }
+
+// A deleted entry is only a hint. Require an intact, bounded chain with
+// exact end-of-chain and agreement between all active mirrored tables.
+pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'static str,String)> {
+    let mut boot=[0;512];
+    file.rewind()?;
+    file.read_exact(&mut boot)?;
+    let g=fat32::parse(&boot,size).ok_or_else(invalid)?;
+    if entry<g.data_start || entry%32!=0 || entry>=g.data_start+g.clusters*g.sector*g.cluster_sectors {
+        return Err(invalid());
+    }
+    let mut raw=[0;32];
+    file.seek(SeekFrom::Start(entry))?;
+    file.read_exact(&mut raw)?;
+    let d=fat32::deleted_entries(&raw,&g).pop().ok_or_else(invalid)?;
+    let kind=match display(&d.short_name[8..]).to_ascii_uppercase().as_str(){
+        "JPG"|"JPE"=>"JPEG","PNG"=>"PNG","ZIP"=>"ZIP","WAV"=>"WAV","AVI"=>"AVI",
+        _=>return Err(invalid())
+    };
+    let flags=u16::from_le_bytes([boot[40],boot[41]]);
+    let first=if flags&128!=0 {u64::from(flags&15)} else {0};
+    let copies=u64::from(boot[16]);
+    if first>=copies{return Err(invalid());}
+    let last=if flags&128!=0 {first+1} else {copies};
+    let table=u32::from_le_bytes(boot[36..40].try_into().unwrap()) as u64*g.sector;
+    let block=g.sector*g.cluster_sectors;
+    let mut remaining=d.size;
+    let mut at=d.first_cluster;
+    let mut seen=HashSet::new();
+    let mut parts=Vec::new();
+    while remaining>0 {
+        if parts.len()>=1024 || at==g.root || at>=0x0fff_fff0 || !seen.insert(at){return Err(invalid());}
+        let start=g.cluster_offset(at).ok_or_else(invalid)?;
+        if (start..start+block).contains(&entry){return Err(invalid());}
+        let n=remaining.min(block);
+        parts.push(format!("{start}:{n}"));
+        remaining-=n;
+        let mut link=None;
+        for i in first..last {
+            file.seek(SeekFrom::Start(g.fat_start+i*table+at*4))?;
+            let mut b=[0;4];file.read_exact(&mut b)?;
+            let next=u64::from(u32::from_le_bytes(b)&0x0fff_ffff);
+            if link.replace(next).is_some_and(|prev|prev!=next){return Err(invalid());}
+        }
+        at=link.ok_or_else(invalid)?;
+    }
+    if parts.len()<2 || at<0x0fff_fff8 {return Err(invalid());}
+    Ok((kind,parts.join(",")))
+}

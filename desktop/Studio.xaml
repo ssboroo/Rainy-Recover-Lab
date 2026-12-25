@@ -108,6 +108,8 @@
        <TextBlock Style="{StaticResource Heading}" Text="Урьдчилан харах"/>
        <Image x:Name="Photo" MaxHeight="170" Stretch="Uniform"/>
        <TextBlock x:Name="Detail" TextWrapping="Wrap" Style="{StaticResource Sub}"/>
+       <Button x:Name="ChainCheck" Content="Хэсгүүдийг шалгах" Visibility="Collapsed"/>
+       <Button x:Name="ChainSave" Content="Хэсгүүдийг нэгтгэх" Visibility="Collapsed"/>
        <Button x:Name="Verify" Content="Хязгаар шалгах"/>
        <TextBlock x:Name="Hex" FontFamily="Consolas" Margin="0,12" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
       </StackPanel></ScrollViewer></Border>
