@@ -30,6 +30,8 @@ static class Icons
     public static readonly Geometry Warning = Parse("M16,5 L28,26 H4 Z M16,13 V19 M16,22 V24");
     public static readonly Geometry Refresh = Parse("M24,16 A8,8 0 1 1 16,8 M24,8 V16 H16");
     public static readonly Geometry Clone = Parse("M8,8 H20 V20 H8 Z M12,12 H24 V24 H12 Z");
+    public static readonly Geometry Mail = Parse("M4,8 H28 V24 H4 Z M4,8 L16,17.5 L28,8 L28,11 L16,20.5 L4,11 Z");
+    public static readonly Geometry Phone = Parse("M9.2,4.8 C10.4,4.2 12.2,4.8 12.8,6.1 L14.4,9.4 C14.9,10.4 14.6,11.6 13.7,12.3 L12.4,13.3 C13.6,16.1 15.9,18.4 18.7,19.6 L19.7,18.3 C20.4,17.4 21.6,17.1 22.6,17.6 L25.9,19.2 C27.2,19.8 27.8,21.6 27.2,22.8 L26.1,25.1 C25.5,26.3 24.1,27 22.8,26.7 C14.6,24.8 7.2,17.4 5.3,9.2 C5,7.9 5.7,6.5 6.9,5.9 Z");
 
     public static Geometry ForMedia(string kind) => kind switch
     {
