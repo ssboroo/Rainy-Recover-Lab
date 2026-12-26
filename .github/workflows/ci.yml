@@ -1,5 +1,7 @@
 name: Rust CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
@@ -17,3 +19,56 @@ jobs:
         run: python -m unittest discover -s tools -p "test_*.py" -v
       - name: Check Python build tooling syntax
         run: python -m compileall -q tools
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '8.0.x'
+      - name: Publish Windows desktop and exercise GUI against Rust
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path tools/sign-windows.ps1).Path,[ref]$tokens,[ref]$parseErrors)
+          if ($parseErrors.Count) { throw "$parseErrors" }
+          $rejected = $false
+          try {
+            & ./tools/sign-windows.ps1 -Thumbprint ('0' * 40) -TimestampUrl 'https://invalid.invalid'
+          } catch { if ($_.Exception.Message -ne 'Signing certificate not found') { throw }; $rejected = $true }
+          if (!$rejected) { throw 'Missing certificate must block signing' }
+          $hash = (Get-FileHash target/release/rainy-recover.exe).Hash
+          dotnet publish "-p:EngineSha256=$hash" desktop/RainyRecoverLab.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item target/release/rainy-recover.exe portable/
+          Copy-Item desktop/START-MN.txt portable/
+          $proc = Start-Process -FilePath ./portable/RainyRecoverLab.exe -ArgumentList '--smoke' -PassThru -RedirectStandardError smoke.log
+          if (!$proc.WaitForExit(60000)) { $proc.Kill(); throw 'Desktop smoke timeout' }
+          Get-Content smoke.log
+          if ($proc.ExitCode -ne 0) { throw 'Desktop smoke failed' }
+          $check = New-Item -ItemType Directory -Path 'Сэргээх тест'
+          Copy-Item portable/RainyRecoverLab.exe $check
+          Set-Content -Path "$check/rainy-recover.exe" -Value 'invalid engine'
+          $bad = Start-Process -FilePath "$check/RainyRecoverLab.exe" -ArgumentList '--smoke' -PassThru
+          if (!$bad.WaitForExit(30000)) { $bad.Kill(); throw 'Integrity timeout' }
+          if ($bad.ExitCode -ne 23) { throw 'Integrity check failed' }
+          python tools/binary_acceptance.py portable/rainy-recover.exe > portable/ACCEPTANCE.json
+          if ($LASTEXITCODE -ne 0) { throw 'Binary acceptance failed' }
+          Get-Content portable/ACCEPTANCE.json
+          Get-ChildItem portable -File -Include *.exe,*.txt,*.json -Recurse |
+            Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name |
+            ForEach-Object { (Get-FileHash $_.FullName).Hash + '  ' + $_.Name } |
+            Set-Content portable/SHA256SUMS.txt -Encoding ascii
+          Get-Content portable/SHA256SUMS.txt
+      - name: Check Linux release engine
+        if: runner.os == 'Linux'
+        run: python tools/binary_acceptance.py target/release/rainy-recover
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: Rainy-Recover-Lab-Windows-x64
+          path: |
+            portable/*.exe
+            portable/START-MN.txt
+            portable/ACCEPTANCE.json
+            portable/SHA256SUMS.txt
+          if-no-files-found: error

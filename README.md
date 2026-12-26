@@ -1,7 +1,7 @@
 # RAINY RECOVER LAB
 Offline portable data recovery and SSD/NAND research platform.
 
-**Status:** Experimental read-only Rust CLI. The platform features below are roadmap items.
+**Status:** Experimental Rust engine and Windows x64 desktop preview. Physical acquisition is disabled.
 
 - Windows x64 portable ZIP; no installer.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
@@ -10,15 +10,34 @@ Offline portable data recovery and SSD/NAND research platform.
 
 [Engineering master plan](docs/MASTER_PLAN.md) | [Safety policy](docs/SAFETY_POLICY.md) | [Acceptance tests](docs/ACCEPTANCE_TESTS.md)
 
+## Windows desktop preview
+
+Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Windows Actions run. Extract both executables together to a separate working disk. Launch **RainyRecoverLab.exe** as an ordinary user. The self-contained WPF client invokes the adjacent Rust executable directly. Do not run either binary from the disk being recovered. Framework extraction can use the Windows temporary directory. This unsigned preview is not a validated forensic release.
+
+1. Use **Диск шалгах** to query a Windows physical disk number (metadata only). Permission or unsupported device errors appear in the log. The application never changes disk attributes.
+2. Use **Дүрс нээх** to select an existing regular image. Choose its logical sector size, then **Гүн хайлт**. Keep the source unchanged. The client holds a read-only handle while selected.
+3. Review up to 4096 JPEG, PNG, classic ZIP, WAV, static WebP and AVI candidates. Matches are tentative. Choose several checkboxes, select a separate physical destination drive and click **Сэргээх**. Confirm the count and drive. The engine rechecks each candidate and uses generated offset names. No arbitrary paths are accepted.
+4. **Зогсоох** ends the worker. Already published candidates remain. Interrupted copies may leave .partial files. The GUI log is transient. Use the command line for complete maps and checkpointed scans.
+
+The light/dark controls apply to the current session. In the results view, choose **Төрөл** or **Хавтас**, then narrow rows with the search field. Files discovered by signature have unknown paths. The NTFS/exFAT and FAT32 buttons perform separate directory scans, showing metadata only. They require a volume-relative image. Each scan replaces the current selection. Checked rows persist across filters. The confirmation count includes hidden selections.
+
+JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure and the repair preview does not save edited data. No universal format support, physical acquisition, RAID reconstruction or NAND access is included.
+
+## Media error handling and batch selection
+
+- `rainy-recover --disk-info 1` requests size, logical sector, offline and read-only flags. No sector contents are returned. The raw read test is ignored by default, checks both flags, and is limited to 8 MiB. Independent physical lab validation remains pending.
+- `rainy-recover --scan-resilient 512 backup.img` (or 4096) uses 64 KiB blocks. On selected media errors it isolates sectors and retries a failed sector once. TSV rows **bad** contain decimal start and length. Lost bytes are never synthesized and signatures cannot span gaps. The final status is **partial** if any gap remains. Stop after 16 consecutive or 4096 total missing sectors. Short reads and non-media errors abort. This mode does not support --resume. The operating system can delay a read.
+- `rainy-recover --export-batch E: backup.img` reads up to 4096 distinct selections from standard input, one per line (e.g. `JPEG 4096` and `ZIP 900000`). End input with EOF. All syntax is validated before any output file is created. Existing files and invalid candidates are reported separately. Other errors stop the batch. Never use untrusted metadata as shell commands.
+
 ## Image analysis
 
 Build with `cargo build --release`, run `cargo test` and use `rainy-recover --help`.
-Only use authorized regular files. No physical disk acquisition or file export.
+Only use authorized regular files. No physical disk acquisition. Candidate export is experimental on Windows x64.
 
 - `rainy-recover IMAGE` streams signature candidates. See --help for identification, preview and diagnostic options.
 - `rainy-recover --geometry VOLUME_IMAGE` probes FAT32, exFAT, NTFS and ext4 at volume start.
 - `rainy-recover --fat32-deleted VOLUME_IMAGE` lists deleted short directory records under live folders as TSV. Insert an extension before the image (e.g. `--fat32-deleted jpg card.img`) to filter by extension, independent of case.
-- `rainy-recover --verify JPEG|PNG|ZIP OFFSET IMAGE` checks extent boundaries (16 MiB limit) and reads the selected bytes into a discard sink. This does not guarantee decodability.
+- `rainy-recover --verify JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET IMAGE` checks extent boundaries (4 GiB limit) and reads the selected bytes into a discard sink. This does not guarantee decodability.
 - `rainy-recover --diagnose zip FILE` reports verified stored entries and Office classification hints.
 
 FAT32 input must start at the boot sector. Paths are current parent aliases, not original long names. The deleted first byte is displayed as ?, unsafe bytes as %HH. Offsets point to directory entries, not file data. Neither extensions nor clusters guarantee surviving content. Deleted folders and orphan chains are not traversed. Output may be partial on nonzero exit (invalid chain, read failure or limits of 32 levels, 8192 directories, 65536 clusters, 64 MiB directory data or 100000 results). Never use displayed names as output paths.
@@ -33,3 +52,36 @@ The optional filter is a case-insensitive ASCII extension without a dot. Output 
 - NTFS follows non-sparse MFT runs within one base DATA attribute, up to 512 MiB and 65,536 retained names/directories. Fixups and parent sequence numbers are checked. Multiple directory aliases, missing ancestors and cycles are left unresolved. Attribute lists are unsupported.
 - exFAT follows active FAT links and contiguous live directories, validating entry-set checksums. Limits include 64 MiB of directory reads, 32 MiB per directory and 32 levels. Deleted folders are not followed.
 - Both readers require a volume starting at byte zero. Invalid records may be skipped. A nonzero exit means output may be partial. The TSV budget is 32 MiB.
+
+## Experimental Windows x64 candidate export
+
+Run `rainy-recover --export JPEG 4096 E: backup.img` with the **decimal** offset from a scan result and a separate writable destination drive. The command accepts contiguous JPEG, PNG, classic ZIP, WAV, static WebP and AVI candidates up to 4 GiB. Automatic scans still limit work to 16 MiB per hit. For a larger hit reported as extent-unverified, use --verify first. A failed check may also indicate damaged or unsupported data. The export command denies concurrent Windows writers, checks the candidate, streams it to a new file in the destination root in 64 KiB blocks, syncs it, compares all bytes with the source and rechecks the destination boundaries before publishing (for example, `Rainy-0000000000001000.jpeg`). Never supply directory-entry offsets, record IDs or cluster numbers as file offsets.
+
+The tool requires distinct Windows disk numbers for single-extent volumes and a supported storage bus. Unknown mappings, unsupported platforms, denied metadata queries and existing filenames fail closed. Keep devices connected. Use independent local disks without storage virtualization or shared backing. Interrupted writes may leave a .partial file. Filename and directory reconstruction, fragmented export and guarantees of decodability are outside this command. Do not open untrusted output automatically. Real hardware acceptance testing is pending.
+
+## Large disk images (including 8 TB)
+
+Use a regular, unchanged image of an authorized disk. No direct physical drive access.
+These commands discover signature starts sequentially without seeking to check every hit:
+
+- `rainy-recover --scan-large backup.img` scans the full image.
+- `rainy-recover --scan-range 7998926258176 1073741824 backup.img` scans the last GiB of an exactly 8,000,000,000,000-byte image. Ranges are decimal byte start and length. Up to 15 extra bytes are read to complete signatures starting within the range.
+- `rainy-recover --resume TOKEN backup.img` continues to the original exclusive end. Copy TOKEN from the last complete checkpoint line, or the begin line of an interrupted segment. No automatic session file is created.
+
+Output is TSV. Retain found rows only after the corresponding checkpoint or complete line. Discard uncommitted rows before restarting. Save output only on a separate safe disk. Each segment covers at most 256 MiB. A failed read stops the scan without committing that segment. Resume checks path hash, size and modification time, not file contents. Use the same binary and immutable image. No bad sectors are filled or skipped.
+
+Use --verify on individual JPEG, PNG, ZIP, WAV, WEBP or AVI offsets before export. Image capacity and individual candidate limits differ. The 4 GiB candidate limit remains. Synthetic tests exercise the end of 8 TB and 8 TiB images, not full physical media.
+
+### Windows x64 candidate build (PowerShell, repository root)
+
+```powershell
+cargo build --release
+if ($LASTEXITCODE) { throw "Engine build failed" }
+$hash = (Get-FileHash target/release/rainy-recover.exe).Hash
+dotnet publish desktop/RainyRecoverLab.csproj "-p:EngineSha256=$hash" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
+if ($LASTEXITCODE) { throw "Desktop build failed" }
+Copy-Item target/release/rainy-recover.exe,desktop/START-MN.txt portable/
+python tools/binary_acceptance.py portable/rainy-recover.exe
+```
+
+Release GUI builds require the matching CLI. The embedded digest checks pairing, not publisher identity. CI exercises a mismatched engine, the GUI and synthetic images, then packages test evidence and checksums. Compare checksums against the trusted CI log. This unsigned candidate does not certify physical media acquisition or recovery on real hardware.

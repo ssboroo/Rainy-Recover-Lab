@@ -1,4 +1,13 @@
 mod commands;
+mod riff;
+fn exportable(kind:&str)->bool {
+    matches!(kind,"JPEG"|"PNG"|"ZIP"|"WAV"|"WEBP"|"AVI")
+}
+mod media;
+mod fragments;
+mod batch;
+mod large_scan;
+mod export;
 mod fat_index;
 mod volume_index;
 use rainy_recover::{pdf_repair, png_repair, preview, sqlite_repair, video_repair};
@@ -225,6 +234,15 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
         };
         if n == 0 { break; }
         let end = carry + n;
+        // Include carry in the test: a nonzero prefix may end in this chunk.
+        // No registered signature or offset rule consists entirely of zeroes.
+        if buf[..end].chunks_exact(8).all(|v| v == [0; 8])
+            && buf[end - end % 8..end].iter().all(|&b| b == 0) {
+            carry = end.min(OVERLAP);
+            base = base.checked_add((end-carry) as u64)
+                .ok_or_else(|| io::Error::other("offset overflow"))?;
+            continue;
+        }
         for i in 0..end {
             for &(name, sig) in &buckets[buf[i] as usize] {
                 if i + sig.len() > carry && buf[i..end].starts_with(sig) {
@@ -251,16 +269,21 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
 // Bound per-candidate work; larger candidates remain unverified.
 const VERIFY_LIMIT: u64 = 16 * 1024 * 1024;
 fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &str) -> io::Result<(&'static str, u64)> {
+    inspect_with_budget(r, size, offset, kind, VERIFY_LIMIT)
+}
+
+fn inspect_with_budget(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &str, budget: u64) -> io::Result<(&'static str, u64)> {
     let remaining = size.checked_sub(offset).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,"offset outside image"))?;
     r.seek(SeekFrom::Start(offset))?;
     let header = validate::inspect(&mut *r, kind)?;
     if matches!(header, validate::Evidence::Invalid | validate::Evidence::Truncated) { return Ok((header.label(),0)); }
-    let limit = remaining.min(VERIFY_LIMIT);
+    let limit = remaining.min(budget);
     r.seek(SeekFrom::Start(offset))?;
     let result = match kind {
         "PNG" => png_carve::extent(&mut *r,limit),
         "JPEG" => jpeg_carve::extent(&mut *r,limit),
         "ZIP" => zip_carve::extent(r,offset,limit),
+        "WAV" | "WEBP" | "AVI" => riff::extent(r,offset,limit,kind),
         _ => return Ok((header.label(),0)),
     };
     match result {
@@ -570,13 +593,29 @@ fn main() -> io::Result<()> {
         println!("{}", commands::HELP);
         return Ok(());
     }
+    if let [cmd, id] = rest.as_slice() {
+        if cmd == "--disk-info" {
+            return media::info(id.to_str().and_then(|s|s.parse().ok()).ok_or_else(commands::usage)?);
+        }
+    }
     let (path, options) = rest.split_last().ok_or_else(commands::usage)?;
-    let action = commands::parse(options)?;
+    let large = large_scan::parse(options)?;
+    let action = if large.is_none() { commands::parse(options)? } else { None };
     let p = Path::new(path);
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
-    let f = File::open(p)?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_))) {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // deny concurrent write/delete during verification and copy
+    }
+    let f = options.open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
     let size = f.metadata()?.len();
+    if let Some(plan) = large {
+        return large_scan::run(f, p, plan);
+    }
     if let Some(action) = action {
         return commands::run(action, f, size, &mut io::stdout().lock());
     }

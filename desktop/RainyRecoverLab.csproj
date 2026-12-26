@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>RainyRecoverLab</AssemblyName>
+    <Product>RAINY RECOVER LAB</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="EngineSha256" Value="$(EngineSha256)" />
+  </ItemGroup>
+  <Target Name="RequireEngineHash" BeforeTargets="Publish" Condition="'$(EngineSha256)' == ''">
+    <Error Text="Set EngineSha256 to the release engine SHA-256 before publishing." />
+  </Target>
+</Project>

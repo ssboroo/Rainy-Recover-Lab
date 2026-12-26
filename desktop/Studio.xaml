@@ -1,0 +1,132 @@
+<Window x:Class="RainyRecoverLab.Studio" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="RAINY RECOVER LAB" Width="1320" Height="820" MinWidth="1024" MinHeight="650"
+ WindowStartupLocation="CenterScreen" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Soft}"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="3"/><Setter Property="Padding" Value="14,10"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="Face" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="8">
+     <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+    </Border><ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".78"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value=".44"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/><Setter TargetName="Face" Property="BorderThickness" Value="1"/></Trigger>
+    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Main" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="#154FD5"/><Setter Property="Foreground" Value="White"/></Style>
+  <Style TargetType="TextBox"><Setter Property="Padding" Value="10,7"/><Setter Property="Background" Value="{DynamicResource Surface}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/><Setter Property="CaretBrush" Value="{DynamicResource Ink}"/></Style>
+  <Style x:Key="Card" TargetType="Border"><Setter Property="Background" Value="{DynamicResource Surface}"/><Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="16"/><Setter Property="Margin" Value="4"/><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/><Setter Property="BorderThickness" Value="1"/></Style>
+  <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,8"/></Style>
+  <Style x:Key="Heading" TargetType="TextBlock"><Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,10"/></Style>
+ </Window.Resources>
+ <DockPanel>
+  <Border DockPanel.Dock="Bottom" Background="{DynamicResource Surface}" Padding="20,11">
+   <DockPanel><TextBlock DockPanel.Dock="Right" Text="business@rainy.studio       90220101" Foreground="{DynamicResource Muted}"/>
+   <TextBlock FontWeight="Bold" Text="RAINY STUDIO" /></DockPanel>
+  </Border>
+  <Border DockPanel.Dock="Left" Background="{DynamicResource Surface}" Width="205" Padding="10,20">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="6,0,0,26">
+     <Border Width="44" Height="44" Background="#1755DB" CornerRadius="13">
+      <Canvas><Path Stroke="White" StrokeThickness="3.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M10,20 A13,13 0 1 1 14,32 M10,11 L10,21 L20,21"/><Ellipse Fill="#FFC567" Canvas.Left="20" Canvas.Top="19" Width="7" Height="7"/></Canvas>
+     </Border>
+     <StackPanel Margin="10,0"><TextBlock Text="RAINY" FontSize="23" FontWeight="Bold"/><TextBlock Text="RECOVER LAB" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource Accent}"/></StackPanel>
+    </StackPanel>
+    <TextBlock DockPanel.Dock="Bottom" Style="{StaticResource Sub}" Text="Офлайн   /   Windows x64" Margin="12,8"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="Menu"/></ScrollViewer>
+   </DockPanel>
+  </Border>
+  <DockPanel Margin="20,14">
+   <DockPanel DockPanel.Dock="Top" Margin="4,0,4,12">
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="Light" Content="☀  Цайвар"/><Button x:Name="Dark" Content="☾  Бараан"/></StackPanel>
+    <TextBlock x:Name="TitleText" FontSize="26" FontWeight="Bold" VerticalAlignment="Center"/>
+   </DockPanel>
+   <StackPanel DockPanel.Dock="Bottom">
+    <ProgressBar x:Name="Progress" Height="5" Maximum="1000" Margin="4,10" Background="{DynamicResource Edge}" Foreground="#3479FA" BorderThickness="0"/>
+    <DockPanel><Button DockPanel.Dock="Right" x:Name="Stop" Content="Зогсоох"/><TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Margin="6,0" Text="Дискний дүрс сонгоно уу."/></DockPanel>
+   </StackPanel>
+   <Grid>
+    <ScrollViewer x:Name="Home" VerticalScrollBarVisibility="Auto">
+     <StackPanel>
+      <Border Margin="4" Padding="28" CornerRadius="16" ClipToBounds="True">
+       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0.8"><GradientStop Color="#0A2046"/><GradientStop Color="#154FD5" Offset="1"/></LinearGradientBrush></Border.Background>
+       <Grid><Canvas HorizontalAlignment="Right" Width="240" x:Name="Rings" IsHitTestVisible="False" ClipToBounds="True"/>
+        <StackPanel HorizontalAlignment="Left"><TextBlock Text="Файлаа хаанаас хайх вэ?" FontSize="27" Foreground="White" FontWeight="Bold"/>
+         <TextBlock Foreground="#DCEAFF" Text="IMG, RAW, DD дүрс файлыг зөвхөн унших горимоор нээнэ." Margin="0,10,0,20"/>
+         <Button x:Name="Open" Content="＋   Дүрс нээх" Background="White" Foreground="#154FD5" HorizontalAlignment="Left" Padding="20,12"/>
+        </StackPanel>
+       </Grid>
+      </Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+       <TextBlock Text="Эх үүсвэр" Style="{StaticResource Heading}"/>
+       <TextBlock x:Name="SourceName" Text="Файл сонгоогүй" TextWrapping="Wrap"/>
+       <TextBlock Style="{StaticResource Sub}" Text="Физик дискний дугаараар зөвхөн мэдээлэл шалгана. Шууд хуулбарлах горим туршилтад байна."/>
+       <WrapPanel><TextBox x:Name="Disk" Width="60" Text="0" Margin="3" VerticalContentAlignment="Center"/><Button x:Name="Probe" Content="Диск шалгах"/><Button x:Name="Geometry" Content="Файлын систем"/></WrapPanel>
+      </StackPanel></Border>
+      <Border Style="{StaticResource Card}"><StackPanel>
+       <TextBlock Style="{StaticResource Heading}" Text="Хайлтын горим"/>
+       <TextBlock Style="{StaticResource Sub}" Text="Гүн хайлт файлын эхлэлийг илрүүлнэ. Бүртгэлийн хайлт устсан нэр болон эх хавтасны мэдээллийг харуулна."/>
+       <WrapPanel><Button x:Name="Scan" Style="{StaticResource Main}" Content="Гүн хайлт  →"/><Button x:Name="Nt" Content="NTFS / exFAT"/><Button x:Name="Fat" Content="FAT32"/><Button x:Name="Sector" Content="Сектор  512 B"/><Button x:Name="ResumeBatch" Content="Сэргээхээ үргэлжлүүлэх"/></WrapPanel>
+      </StackPanel></Border>
+     </StackPanel>
+    </ScrollViewer>
+    <DockPanel x:Name="Explorer" Visibility="Collapsed">
+     <DockPanel DockPanel.Dock="Top" Margin="4,0,4,8">
+      <Button x:Name="Reset" DockPanel.Dock="Right" Content="Шүүлт арилгах"/>
+      <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Text="Хайх   " Foreground="{DynamicResource Muted}"/>
+      <TextBox x:Name="Search" VerticalContentAlignment="Center" ToolTip="Нэр, зам, төрөл эсвэл хаяг"/>
+     </DockPanel>
+     <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+      <Button x:Name="All" Content="Бүгдийг сонгох"/><TextBlock x:Name="Count" VerticalAlignment="Center" Margin="8,0"/>
+      <ComboBox x:Name="Drive" Width="82" Margin="6" VerticalContentAlignment="Center" ToolTip="Хадгалах диск"/>
+      <Button x:Name="Refresh" Content="↻" ToolTip="Диск шинэчлэх"/>
+      <Button x:Name="Export" Style="{StaticResource Main}" Content="Сэргээх  →"/>
+     </WrapPanel>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="165"/><ColumnDefinition Width="*"/><ColumnDefinition Width="255"/></Grid.ColumnDefinitions>
+      <Border Style="{StaticResource Card}" Padding="7"><DockPanel>
+       <UniformGrid DockPanel.Dock="Top" Columns="2"><Button x:Name="Folders" Padding="4,8" Content="Хавтас"/><Button x:Name="Types" Padding="4,8" Content="Төрөл"/></UniformGrid>
+       <ListBox x:Name="Groups" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}" Margin="2,10"/>
+      </DockPanel></Border>
+      <Border Grid.Column="1" Style="{StaticResource Card}" Padding="5">
+       <DataGrid x:Name="Table" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column" RowHeight="42" ColumnHeaderHeight="35" FontSize="13" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource Edge}" Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}" RowBackground="{DynamicResource Surface}" BorderThickness="0">
+        <DataGrid.Resources>
+         <Style TargetType="DataGridColumnHeader"><Setter Property="Background" Value="{DynamicResource Canvas}"/><Setter Property="Foreground" Value="{DynamicResource Muted}"/><Setter Property="Padding" Value="5"/></Style>
+         <Style TargetType="DataGridCell"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell"><Border Background="{TemplateBinding Background}" Padding="5,0"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource Soft}"/><Setter Property="Foreground" Value="{DynamicResource Accent}"/></Trigger></Style.Triggers></Style>
+        </DataGrid.Resources>
+        <DataGrid.Columns>
+         <DataGridTemplateColumn Width="34"><DataGridTemplateColumn.CellTemplate><DataTemplate><CheckBox IsEnabled="{Binding CanSave}" IsChecked="{Binding Chosen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+         <DataGridTextColumn Header="Нэр / хаяг" Width="*" MinWidth="105" Binding="{Binding Name}"/>
+         <DataGridTextColumn Header="Төрөл" Width="72" Binding="{Binding Kind}"/>
+         <DataGridTextColumn Header="Хэмжээ" Width="88" Binding="{Binding Size}"/>
+         <DataGridTextColumn Header="Төлөв" Width="103" Binding="{Binding State}"/>
+        </DataGrid.Columns>
+       </DataGrid>
+      </Border>
+      <Border Grid.Column="2" Style="{StaticResource Card}"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+       <TextBlock Style="{StaticResource Heading}" Text="Урьдчилан харах"/>
+       <Image x:Name="Photo" MaxHeight="170" Stretch="Uniform"/>
+       <TextBlock x:Name="Detail" TextWrapping="Wrap" Style="{StaticResource Sub}"/>
+       <Button x:Name="ChainCheck" Content="Хэсгүүдийг шалгах" Visibility="Collapsed"/>
+       <Button x:Name="ChainSave" Content="Хэсгүүдийг нэгтгэх" Visibility="Collapsed"/>
+       <Button x:Name="Verify" Content="Хязгаар шалгах"/>
+       <TextBlock x:Name="Hex" FontFamily="Consolas" Margin="0,12" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Muted}"/>
+      </StackPanel></ScrollViewer></Border>
+     </Grid>
+    </DockPanel>
+    <DockPanel x:Name="Tools" Visibility="Collapsed">
+     <WrapPanel DockPanel.Dock="Top"><Button x:Name="Diagnose" Content="Файл оношлох"/><Button x:Name="Repair" Content="Засварын шалгалт"/><Button x:Name="Copy" Content="Бүртгэл хуулах"/></WrapPanel>
+     <TextBox x:Name="Log" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Margin="3,12,3,0"/>
+    </DockPanel>
+    <StackPanel x:Name="Settings" Visibility="Collapsed">
+     <Border Style="{StaticResource Card}"><StackPanel>
+      <TextBlock Text="RAINY RECOVER LAB" Style="{StaticResource Heading}"/>
+      <TextBlock x:Name="Guide" Style="{StaticResource Sub}"/>
+      <WrapPanel><Button x:Name="SetTheme" Content="Өнгө солих"/><Button x:Name="SetSector" Content="Секторын хэмжээ солих"/></WrapPanel>
+     </StackPanel></Border>
+    </StackPanel>
+   </Grid>
+  </DockPanel>
+ </DockPanel>
+</Window>

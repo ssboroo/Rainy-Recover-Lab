@@ -1,0 +1,406 @@
+//! A candidate is checked with bounded buffers, then published on a different physical disk.
+use std::{fs::File, io::{self, Write}};
+
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+pub fn run(_: File, _: &str, _: u64, _: &str, _: &mut impl Write) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
+}
+
+const EXPLICIT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+pub fn candidate(source: &mut (impl io::Read + io::Seek), kind: &str, offset: u64) -> io::Result<u64> {
+    let size = source.seek(io::SeekFrom::End(0))?;
+    let mut reader = io::BufReader::with_capacity(65536, source);
+    let (status, length) = super::inspect_with_budget(&mut reader, size, offset, kind, EXPLICIT_LIMIT)?;
+    if status != "extent-checked" || length == 0 || length > EXPLICIT_LIMIT {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "boundary unverified or over 4 GiB"));
+    }
+    Ok(length)
+}
+
+#[cfg(any(test, all(windows, target_pointer_width = "64")))]
+fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
+           target: &mut (impl io::Read + io::Seek), length: u64) -> io::Result<()> {
+    use io::SeekFrom;
+    if target.seek(SeekFrom::End(0))? != length {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "output size mismatch"));
+    }
+    target.seek(SeekFrom::Start(0))?;
+    source.seek(SeekFrom::Start(offset))?;
+    let mut a = vec![0; 65536];
+    let mut b = vec![0; 65536];
+    let mut remaining = length;
+    while remaining > 0 {
+        let n = remaining.min(a.len() as u64) as usize;
+        source.read_exact(&mut a[..n])?;
+        target.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "output byte mismatch"));
+        }
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub use win::{run,run_pinned,assembled,session};
+
+#[cfg(not(any(test,all(windows,target_pointer_width="64"))))]
+#[derive(Default)]
+pub struct BatchTarget;
+
+#[cfg(any(test,all(windows,target_pointer_width="64")))]
+#[derive(Default)]
+pub struct BatchTarget(Option<(String,u32,u32)>);
+#[cfg(any(test,all(windows,target_pointer_width="64")))]
+impl BatchTarget {
+    fn check(&mut self, guid:&str, source:u32, target:u32) -> io::Result<()> {
+        let current=(guid.to_owned(),source,target);
+        if source==target || self.0.get_or_insert_with(||current.clone())!=&current {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,"unsafe or changed disk mapping"));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn reject_batch_remapping() {
+    let mut pin=BatchTarget::default();
+    pin.check("A",1,2).unwrap();
+    pin.check("A",1,2).unwrap();
+    for args in [("B",1,2),("A",1,3),("A",3,2),("A",1,1)] {
+        assert!(pin.check(args.0,args.1,args.2).is_err());
+    }
+}
+
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+pub fn run_pinned(file:File,kind:&str,offset:u64,drive:&str,out:&mut impl Write,_:&mut BatchTarget)->io::Result<()> {
+    run(file,kind,offset,drive,out)
+}
+
+#[cfg(all(windows, target_pointer_width = "64"))]
+pub(crate) mod win {
+    use super::*;
+    use std::{
+        ffi::c_void, fs::OpenOptions,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle}, ptr,
+    };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFinalPathNameByHandleW(h: *mut c_void, buf: *mut u16, cap: u32, flags: u32) -> u32;
+        fn DeviceIoControl(h: *mut c_void, code: u32, input: *const u8, input_len: u32,
+            output: *mut u8, output_len: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
+        fn SetFileInformationByHandle(h: *mut c_void, class: u32, info: *const u8, len: u32) -> i32;
+    }
+    fn denied() -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, "cannot establish separate basic physical disks")
+    }
+
+    // Resolve the opened handle, including junctions. Pin all subsequent paths
+    // to the volume GUID rather than resolving a drive letter again.
+    fn volume(file: &File, root_only: bool) -> io::Result<String> {
+        let mut buf = vec![0u16; 32768];
+        // SAFETY: the live file owns the handle and buf holds cap UTF-16 units.
+        let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, 1) } as usize;
+        if n == 0 || n >= buf.len() { return Err(denied()); }
+        let end = buf[..n].iter().position(|&v| v == b'}' as u16).ok_or_else(denied)? + 1;
+        let guid = String::from_utf16(&buf[..end]).map_err(|_| denied())?;
+        if !guid.starts_with(r"\\?\Volume{") || guid.len()!=48 ||
+            buf.get(end)!=Some(&(b'\\' as u16)) || (root_only && n != end+1) { return Err(denied()); }
+        Ok(guid)
+    }
+
+    fn query(file: &File, code: u32, input: &[u8], output: &mut [u8]) -> io::Result<usize> {
+        let mut bytes = 0;
+        // SAFETY: both slices remain live for this synchronous metadata query.
+        let ok = unsafe { DeviceIoControl(file.as_raw_handle(), code,
+            if input.is_empty() { ptr::null() } else { input.as_ptr() }, input.len() as u32,
+            output.as_mut_ptr(), output.len() as u32, &mut bytes, ptr::null_mut()) };
+        if ok == 0 { return Err(io::Error::last_os_error()); }
+        Ok(bytes as usize)
+    }
+    fn number(b: &[u8], i: usize) -> u32 {
+        u32::from_le_bytes(b[i..i+4].try_into().unwrap())
+    }
+    fn disk(guid: &str) -> io::Result<u32> {
+        let open = |p: &str| OpenOptions::new().access_mode(0).share_mode(3).open(p);
+        let v = open(guid)?;
+        let mut extents = [0; 32];
+        // IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, one DISK_EXTENT on x64.
+        if query(&v, 0x0056_0000, &[], &mut extents)? != 32 || number(&extents,0)!=1 {
+            return Err(denied());
+        }
+        let id = number(&extents,8);
+        let physical = open(&format!(r"\\.\PhysicalDrive{id}"))?;
+        let mut descriptor = [0; 4096];
+        // IOCTL_STORAGE_QUERY_PROPERTY, StorageDeviceProperty, standard query.
+        let n = query(&physical, 0x002d_1400, &[0;12], &mut descriptor)?;
+        // ATA, USB, SATA, SD, MMC, NVMe only. Reject virtual and pooled disks.
+        if n < 36 || number(&descriptor,4) < 36 ||
+            !matches!(number(&descriptor,28), 3 | 7 | 11 | 12 | 13 | 17) { return Err(denied()); }
+        Ok(id)
+    }
+
+    fn publish(path: &str, source: &mut (impl io::Read + io::Seek), offset: u64, length: u64, kind: &str) -> io::Result<()> {
+        if std::path::Path::new(path).try_exists()? {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists,"destination exists"));
+        }
+        // DELETE access for handle-based rename. Exclusive creation never
+        // follows an existing leaf. Failures leave only a .partial file.
+        let mut target = OpenOptions::new().access_mode(0xc0010000).share_mode(0)
+            .create_new(true).write(true).open(format!("{path}.partial"))?;
+        let size = source.seek(io::SeekFrom::End(0))?;
+        rainy_recover::recovery::copy_extent(source, &mut target, size, offset, length)?;
+        target.sync_all()?;
+        compare(source, offset, &mut target, length)?;
+        if candidate(&mut target, kind, 0)? != length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "output boundary changed"));
+        }
+        // FILE_RENAME_INFO x64: flags=0 (never replace), root=NULL, byte
+        // length at offset 16 and UTF-16 filename at offset 20.
+        let name: Vec<u16> = path.encode_utf16().collect();
+        let len = name.len()*2;
+        let mut info = vec![0u64; (24+len).div_ceil(8)];
+        // SAFETY: aligned, initialized allocation with room for header and name.
+        unsafe {
+            let p = info.as_mut_ptr().cast::<u8>();
+            p.add(16).cast::<u32>().write(len as u32);
+            ptr::copy_nonoverlapping(name.as_ptr(), p.add(20).cast::<u16>(), name.len());
+            if SetFileInformationByHandle(target.as_raw_handle(), 3, p, (24+len) as u32) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn run(source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
+        run_pinned(source,kind,offset,drive,out,&mut super::BatchTarget::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lab_publish(id:u32,drive:&str,start:u64,bytes:Vec<u8>,kind:&str)->io::Result<()> {
+        if drive.len()!=2 || !drive.as_bytes()[0].is_ascii_alphabetic() || !drive.ends_with(':') ||
+            !crate::exportable(kind) {return Err(denied());}
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let dst=volume(&root,true)?;
+        if disk(&dst)?==id {return Err(denied());}
+        let mut reader=io::Cursor::new(bytes);
+        let length=candidate(&mut reader,kind,0)?;
+        let path=format!(r"{dst}\Rainy-lab-{id}-{start:016X}.{}",kind.to_ascii_lowercase());
+        publish(&path,&mut reader,0,length,kind)
+    }
+
+    pub fn session(source:&File,drive:&str,rows:&[(String,u64)],resume:Option<&str>,pin:&mut BatchTarget,out:&mut impl Write)->io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let src=volume(source,false)?;
+        let dst=volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst){return Err(denied());}
+        pin.check(&dst,disk(&src)?,disk(&dst)?)?;
+        let meta=source.metadata()?;
+        let mut name=vec![0u16;32768];
+        let n=unsafe{GetFinalPathNameByHandleW(source.as_raw_handle(),name.as_mut_ptr(),32768,1)} as usize;
+        if n==0 || n>=name.len(){return Err(denied());}
+        // Identity hint, not authentication. Avoid recording the original pathname.
+        let path_id=name[..n].iter().fold(14695981039346656037u64,|a,v|(a^u64::from(*v)).wrapping_mul(1099511628211));
+        let identity=format!("{path_id:016X} {} {} {dst}",meta.len(),meta.last_write_time());
+        let header=crate::batch::session_header(&identity,rows);
+        if let Some(h)=resume {
+            if h!=header && h!=format!("RAINY1 {identity} {}",rows.len()){return Err(denied());}
+            return Ok(());
+        }
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|denied())?.as_nanos();
+        let path=format!(r"{dst}\Rainy-{stamp}.rrsession");
+        let mut file=OpenOptions::new().write(true).create_new(true).share_mode(0).open(&path)?;
+        writeln!(file,"{header}")?;
+        for (kind,offset) in rows {writeln!(file,"{kind} {offset}")?;}
+        file.sync_all()?;
+        writeln!(out,"session\t{path}")?;
+        out.flush()
+    }
+
+    pub fn assembled(source:File,mut chain:crate::fragments::Chain<File>,kind:&str,map:&str,drive:&str,out:&mut impl Write)->io::Result<()> {
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let src=volume(&source,false)?;
+        let dst=volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst) || disk(&src)?==disk(&dst)? {return Err(denied());}
+        let first=map.split(':').next().unwrap().parse::<u64>().map_err(|_|denied())?;
+        let path=format!(r"{dst}\Rainy-parts-{first:016X}.{}",kind.to_ascii_lowercase());
+        let len=chain.len;
+        publish(&path,&mut chain,0,len,kind)?;
+        writeln!(out,"assembled-candidate\t{path}\t{len}")
+    }
+
+    pub fn run_pinned(mut source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write, pin:&mut super::BatchTarget) -> io::Result<()> {
+        let root = OpenOptions::new().access_mode(0).custom_flags(0x02000000)
+            .open(format!("{drive}\\"))?;
+        let src = volume(&source,false)?;
+        let dst = volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst) { return Err(denied()); }
+        let length = candidate(&mut source,kind,offset)?;
+        let src_id = disk(&src)?;
+        let dst_id = disk(&dst)?;
+        pin.check(&dst,src_id,dst_id)?;
+        let name = format!("Rainy-{offset:016X}.{}", kind.to_ascii_lowercase());
+        let path = format!(r"{dst}\{name}");
+        // Replaying an identical selection reuses only byte-identical completed files.
+        if std::path::Path::new(&path).try_exists()? {
+            use std::os::windows::fs::MetadataExt;
+            let mut existing=OpenOptions::new().read(true).share_mode(1)
+                .custom_flags(0x00200000).open(&path)?;
+            let meta=existing.metadata()?;
+            if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || volume(&existing,false)?!=dst {
+                return Err(denied());
+            }
+            compare(&mut source,offset,&mut existing,length).map_err(|e|
+                if e.kind()==io::ErrorKind::InvalidData {io::Error::from(io::ErrorKind::AlreadyExists)} else {e})?;
+            writeln!(out,"reused\t{offset}\t{kind}")?;
+        } else {
+            publish(&path,&mut source,offset,length,kind)?;
+        }
+        writeln!(out, "exported-candidate\t{path}\t{}\tdisk={dst_id}",length)
+    }
+
+    #[test]
+    fn same_drive_refused_before_publish() {
+        let exe = std::env::current_exe().unwrap();
+        let src = File::open(&exe).unwrap();
+        let v = volume(&src,false).unwrap();
+        let root = OpenOptions::new().access_mode(0).custom_flags(0x02000000)
+            .open(format!("{v}\\")).unwrap();
+        assert_eq!(volume(&root,true).unwrap(),v);
+        let drive = match exe.components().next().unwrap() {
+            std::path::Component::Prefix(p) => match p.kind() {
+                std::path::Prefix::Disk(c) | std::path::Prefix::VerbatimDisk(c) => format!("{}:",c as char),
+                _ => panic!("expected drive"),
+            },
+            _ => panic!("expected drive"),
+        };
+        let e = run(src,"JPEG",0,&drive,&mut io::sink()).unwrap_err();
+        assert_eq!(e.kind(),io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn publish_verifies_and_never_replaces() {
+        let path = std::env::temp_dir().join(format!("rainy-publish-{}.bin",std::process::id()));
+        let p = path.to_str().unwrap();
+        let mut source = io::Cursor::new(super::JPEG);
+        let n = candidate(&mut source, "JPEG", 0).unwrap();
+        publish(p, &mut source, 0, n, "JPEG").unwrap();
+        assert!(publish(p, &mut source, 0, n, "JPEG").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),super::JPEG);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+const JPEG: &[u8] = &[255,216,255,192,0,11,8,0,1,0,1,1,1,17,0,255,218,0,8,1,1,0,0,63,0,42,255,217];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    #[test]
+    fn split_jpeg_reassembles_exactly(){
+        let mut image=JPEG[12..].to_vec();
+        image.extend_from_slice(b"gap!");
+        image.extend_from_slice(&JPEG[..12]);
+        let mut chain=crate::fragments::Chain::new(Cursor::new(image),32,"20:12,0:16").unwrap();
+        assert_eq!(candidate(&mut chain,"JPEG",0).unwrap(),28);
+        compare(&mut chain,0,&mut Cursor::new(JPEG),28).unwrap();
+    }
+
+    #[test]
+    fn export_excludes_surrounding_bytes() {
+        let jpg = JPEG;
+        let mut image = Cursor::new([&b"pre"[..],jpg,b"tail"].concat());
+        assert_eq!(candidate(&mut image,"JPEG",3).unwrap(),jpg.len() as u64);
+        assert!(candidate(&mut image,"JPEG",0).is_err());
+        assert!(candidate(&mut image,"JPEG",u64::MAX).is_err());
+        assert!(candidate(&mut Cursor::new(&jpg[..26]),"JPEG",0).is_err());
+    }
+
+    #[test]
+    fn explicit_verification_crosses_scan_limit() {
+        // Structural fixture, no claim of pixel decodability.
+        let mut bytes = b"prefix".to_vec();
+        bytes.extend_from_slice(&JPEG[..JPEG.len()-2]);
+        bytes.resize(17*1024*1024, 42);
+        bytes.extend_from_slice(&[255,217]);
+        let length = bytes.len() as u64 - 6;
+        bytes.extend_from_slice(b"tail");
+        let mut image = Cursor::new(bytes);
+        let size = image.get_ref().len() as u64;
+        assert_eq!(super::super::inspect_candidate(&mut image,size,6,"JPEG").unwrap().1,0);
+        assert_eq!(candidate(&mut image,"JPEG",6).unwrap(),length);
+        let mut output = Cursor::new(Vec::new());
+        rainy_recover::recovery::copy_extent(&mut image,&mut output,size,6,length).unwrap();
+        compare(&mut image,6,&mut output,length).unwrap();
+        output.get_mut()[65536] ^= 1;
+        assert!(compare(&mut image,6,&mut output,length).is_err());
+    }
+
+    #[test]
+    fn compare_rejects_short_source_and_extra_output() {
+        let mut source = Cursor::new(b"abc");
+        let mut output = Cursor::new(b"abcd");
+        assert!(compare(&mut source,0,&mut output,3).is_err());
+        assert!(compare(&mut source,0,&mut output,4).is_err());
+    }
+
+    #[test]
+    fn zip_at_four_gib_and_one_byte_over() {
+        // Logical ZIP with a zero-filled payload. Only structural bytes exist in memory.
+        struct VirtualZip { pos: u64, len: u64 }
+        impl io::Seek for VirtualZip {
+            fn seek(&mut self, from: io::SeekFrom) -> io::Result<u64> {
+                self.pos = match from {
+                    io::SeekFrom::Start(n) => n,
+                    io::SeekFrom::Current(n) => self.pos.checked_add_signed(n).unwrap(),
+                    io::SeekFrom::End(n) => self.len.checked_add_signed(n).unwrap(),
+                };
+                Ok(self.pos)
+            }
+        }
+        impl io::Read for VirtualZip {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(buf.len() <= 65536);
+                let n = (self.len.saturating_sub(self.pos)).min(buf.len() as u64) as usize;
+                buf[..n].fill(0);
+                let central = self.len - 69;
+                let size = ((central - 31) as u32).to_le_bytes();
+                let mut local = [0;31];
+                local[..4].copy_from_slice(b"PK\x03\x04");
+                local[18..22].copy_from_slice(&size);
+                local[22..26].copy_from_slice(&size);
+                local[26]=1;
+                local[30]=b'a';
+                let mut tail = [0;69];
+                tail[..4].copy_from_slice(b"PK\x01\x02");
+                tail[20..24].copy_from_slice(&size);
+                tail[24..28].copy_from_slice(&size);
+                tail[28]=1;
+                tail[46]=b'a';
+                let end = &mut tail[47..];
+                end[..4].copy_from_slice(b"PK\x05\x06");
+                end[8]=1; end[10]=1; end[12]=47;
+                end[16..20].copy_from_slice(&(central as u32).to_le_bytes());
+                for (start, data) in [(0,&local[..]),(central,&tail[..])] {
+                    for (i, &value) in data.iter().enumerate() {
+                        let at = start + i as u64;
+                        if at >= self.pos && at-self.pos < n as u64 {
+                            buf[(at-self.pos) as usize] = value;
+                        }
+                    }
+                }
+                self.pos += n as u64;
+                Ok(n)
+            }
+        }
+        let mut stream = VirtualZip { pos: 0, len: 1u64 << 32 };
+        assert_eq!(candidate(&mut stream,"ZIP",0).unwrap(), 1u64 << 32);
+        stream.len += 1;
+        assert!(candidate(&mut stream,"ZIP",0).is_err());
+    }
+}
