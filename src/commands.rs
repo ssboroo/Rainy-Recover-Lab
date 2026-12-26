@@ -16,10 +16,14 @@ pub const HELP: &str = "rainy-recover IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
   --ntfs-recover RECORD CHECK|DRIVE VOLUME_IMAGE
   --exfat-recover FIRST_CLUSTER CHECK|DRIVE VOLUME_IMAGE
-  --export JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)\n  --verify JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET IMAGE
+  --export KIND OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)
+  --verify KIND OFFSET IMAGE
+  --smart-carve [512|4096] IMAGE
+  --reassemble KIND OFFSET CHECK|DRIVE IMAGE
   --preview-hex|--preview-text|--preview-image-info IMAGE OFFSET LENGTH
   --diagnose png|pdf|sqlite|video|zip FILE
-  --repair-preview jpeg|png FILE
+  --repair-preview jpeg|png|zip|docx|xlsx|pptx|pdf|sqlite|mp4|mov FILE
+  --repair-export KIND FILE|OFFSET CHECK|DRIVE [IMAGE]
   --identify CATALOG FILE
   --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
   --identify-hybrid CATALOG ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
@@ -34,6 +38,8 @@ pub enum Action<'a> {
     Batch(&'a str),
     FatChain(u64,&'a str),
     Fragments(&'a str,&'a str,&'a str),
+    SmartCarve(u64),
+    Reassemble(&'a str,u64,&'a str),
     Resilient(usize),
     Volume(Option<&'a str>),
     Deleted(Option<&'a str>),
@@ -68,6 +74,20 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
                 return Err(usage());
             }
             Action::Fragments(k,m.to_str().ok_or_else(usage)?,d)
+        }
+        [cmd] if cmd == "--smart-carve" => Action::SmartCarve(512),
+        [cmd, cluster] if cmd == "--smart-carve" => match cluster.to_str() {
+            Some("512") => Action::SmartCarve(512),
+            Some("4096") => Action::SmartCarve(4096),
+            _ => return Err(usage()),
+        },
+        [cmd, k, offset, d] if cmd == "--reassemble" => {
+            let k = k.to_str().ok_or_else(usage)?;
+            let d = d.to_str().ok_or_else(usage)?;
+            if !super::exportable(k) || !drive_ok(d) {
+                return Err(usage());
+            }
+            Action::Reassemble(k, offset.to_str().and_then(|s| s.parse().ok()).ok_or_else(usage)?, d)
         }
         [cmd, drive] if cmd == "--export-batch" => {
             let d = drive.to_str().ok_or_else(usage)?;
@@ -151,6 +171,12 @@ pub fn run(action: Action<'_>, mut file: File, image_size: u64, origin: u64, vol
             let map = shift_map(&map, origin)?;
             run(Action::Fragments(kind,&map,drive),file,image_size,0,image_size,out)
         }
+        Action::SmartCarve(cluster) => {
+            smart_carve(file, image_size, origin, volume_len, cluster, out)
+        }
+        Action::Reassemble(kind, offset, drive) => {
+            reassemble_one(file, image_size, origin, kind, offset, drive, out)
+        }
         Action::Fragments(kind,map,drive)=>{
             let mut chain=super::fragments::Chain::new(file.try_clone()?,image_size,map)?;
             let n=super::export::candidate(&mut chain,kind,0)?;
@@ -204,6 +230,58 @@ fn recover_file(recovered: super::fs_recover::Recovered<File>, file: File, drive
                 let _ = (file, recovered, drive);
                 Err(io::ErrorKind::Unsupported.into())
             }
+}
+
+fn smart_carve(mut file: File, image_size: u64, origin: u64, volume_len: u64, cluster: u64, out: &mut impl Write) -> io::Result<()> {
+    let mut window = window(&file, origin, volume_len)?;
+    let mut hits = Vec::new();
+    super::scan(&mut window, |offset, kind| {
+        if matches!(rainy_recover::carve::canonical(kind), "PNG"|"JPEG"|"ZIP"|"PDF"|"MP4"|"MOV") {
+            hits.push((offset, kind.to_owned()));
+        }
+        Ok(())
+    })?;
+    hits.sort();
+    hits.dedup();
+    for (rel, kind) in hits {
+        let start = origin + rel;
+        match rainy_recover::reassemble::reassemble(&mut file, image_size, &kind, start, cluster) {
+            Ok(found) => {
+                writeln!(out, "reassembled\t{start}\t{}\t{}\t{}\t{}\t{}", found.kind, found.confidence, found.length, found.integrity, found.map)?;
+            }
+            Err(_) => {
+                writeln!(out, "unresolved\t{start}\t{kind}")?;
+            }
+        }
+    }
+    writeln!(out, "complete")?;
+    Ok(())
+}
+
+fn reassemble_one(mut file: File, image_size: u64, origin: u64, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
+    let start = offset.checked_add(origin).ok_or_else(usage)?;
+    let found = rainy_recover::reassemble::reassemble(&mut file, image_size, kind, start, 512)
+        .or_else(|_| rainy_recover::reassemble::reassemble(&mut file, image_size, kind, start, 4096))?;
+    writeln!(out, "reassembled\t{start}\t{}\t{}\t{}\t{}\t{}", found.kind, found.confidence, found.length, found.integrity, found.map)?;
+    if drive == "CHECK" {
+        return Ok(());
+    }
+    if found.fragments.len() == 1 {
+        return super::export::run(file, kind, start, drive, out);
+    }
+    let map = found.map.clone();
+    let mut chain = super::fragments::Chain::new(file.try_clone()?, image_size, &map)?;
+    let n = super::export::candidate(&mut chain, kind, 0)?;
+    if n != chain.len && n != found.length {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "fragment length mismatch"));
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    return super::export::assembled(file, chain, kind, &map, drive, out);
+    #[cfg(not(all(windows, target_pointer_width = "64")))]
+    {
+        let _ = (chain, drive);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 fn verify(mut file: File, image_size: u64, origin: u64, kind: &str, offset: u64, out: &mut impl Write) -> io::Result<()> {

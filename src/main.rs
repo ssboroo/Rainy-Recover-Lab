@@ -1,7 +1,6 @@
 mod commands;
-mod riff;
 fn exportable(kind:&str)->bool {
-    matches!(kind,"JPEG"|"PNG"|"ZIP"|"WAV"|"WEBP"|"AVI")
+    rainy_recover::carve::exportable(kind)
 }
 mod media;
 mod fragments;
@@ -12,13 +11,7 @@ mod fat_index;
 mod volume_index;
 mod payload;
 mod fs_recover;
-use rainy_recover::{pdf_repair, png_repair, preview, sqlite_repair, video_repair};
-
-mod zip_carve;
-
-mod jpeg_carve;
-
-mod png_carve;
+use rainy_recover::{jpeg_carve, pdf_repair, png_carve, png_repair, preview, riff, sqlite_repair, video_repair, zip_carve};
 
 mod validate;
 
@@ -61,6 +54,8 @@ const SIGS: &[(&str, &[u8])] = &[
     ("CHM", b"ITSF"),
     ("ICO", b"\x00\x00\x01\x00"),
     ("CUR", b"\x00\x00\x02\x00"),
+    ("BMP", b"BM"),
+    ("MP3", b"ID3"),
     ("JPEG2000", b"\x00\x00\x00\x0c\x6a\x50\x20\x20\x0d\x0a\x87\x0a"),
     ("J2K", b"\xff\x4f\xff\x51"),
     ("QOI", b"\x71\x6f\x69\x66"),
@@ -259,6 +254,10 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
                     emit(base.checked_add(i as u64).ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"offset overflow"))?,name)?;
                 }
             }
+            if i+4>carry && i+4<=end && buf[i]==0xff && buf[i+1]&0xe0==0xe0
+                && rainy_recover::audio_carve::mp3_header_plausible(&buf[i..i+4]) {
+                emit(base.checked_add(i as u64).ok_or_else(||io::Error::new(io::ErrorKind::InvalidData,"offset overflow"))?,"MP3")?;
+            }
         }
         let keep = end.min(OVERLAP);
         buf.copy_within(end - keep..end, 0);
@@ -286,6 +285,9 @@ fn inspect_with_budget(r: &mut (impl Read + Seek), size: u64, offset: u64, kind:
         "JPEG" => jpeg_carve::extent(&mut *r,limit),
         "ZIP" => zip_carve::extent(r,offset,limit),
         "WAV" | "WEBP" | "AVI" => riff::extent(r,offset,limit,kind),
+        "PDF" | "SQLITE" | "GIF" | "GIF87a" | "GIF89a" | "BMP" | "TIFF" | "TIFF-LE" | "TIFF-BE"
+        | "MP3" | "FLAC" | "MP4" | "MOV" | "MP4-ISOM" | "MP4-MP42" | "MP4-MP41" | "M4A" | "M4V"
+        | "DOCX" | "XLSX" | "PPTX" => rainy_recover::carve::extent(r,kind,offset,limit),
         _ => return Ok((header.label(),0)),
     };
     match result {
@@ -430,22 +432,6 @@ fn native_identify(catalog: &Path, file: &Path) -> io::Result<Vec<String>> {
     Ok(identify_catalog(&b,&tail,&rules))
 }
 
-fn repair_candidate(kind: &str, input: &[u8]) -> io::Result<Vec<u8>> {
-    let output = match kind {
-        "jpeg" => jpeg_carve::salvage_eoi(input)?,
-        "png" => png_repair::salvage_metadata(input)?.0,
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput,"unsupported repair type")),
-    };
-    let n = output.len() as u64;
-    let checked = match kind {
-        "jpeg" => jpeg_carve::extent(output.as_slice(),n)?,
-        "png" => png_carve::extent(output.as_slice(),n)?,
-        _ => unreachable!(),
-    };
-    if checked != n {return Err(io::Error::new(io::ErrorKind::InvalidData,"repair extent mismatch"));}
-    Ok(output)
-}
-
 fn repair_preview(kind: &str, path: &Path) -> io::Result<()> {
     const LIMIT: u64 = 32*1024*1024;
     if !path.is_file() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular file required"));}
@@ -453,9 +439,31 @@ fn repair_preview(kind: &str, path: &Path) -> io::Result<()> {
     let mut input=Vec::new();
     file.take(LIMIT+1).read_to_end(&mut input)?;
     if input.len() as u64>LIMIT {return Err(io::Error::new(io::ErrorKind::InvalidInput,"repair size limit"));}
-    let output=repair_candidate(kind,&input)?;
-    println!("original_bytes={} candidate_bytes={} changed={} assessment=extent-checked-only",input.len(),output.len(),input!=output);
+    let report=rainy_recover::repair::repair(kind,&input)?;
+    println!("original_bytes={} candidate_bytes={} changed={} status={} sha256={} diagnostics={} assessment=extent-checked-only",
+        report.original_bytes,report.repaired_bytes,report.changed,report.status,report.sha256,report.diagnostics);
     Ok(())
+}
+
+fn repair_export_file(kind: &str, path: &Path, dest: &str) -> io::Result<()> {
+    const LIMIT: u64 = 32*1024*1024;
+    if !path.is_file() {return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular file required"));}
+    if dest != "CHECK" && !(dest.len()==2 && dest.as_bytes()[0].is_ascii_alphabetic() && dest.ends_with(':')) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,"destination must be CHECK or a drive letter"));
+    }
+    let mut input=Vec::new();
+    File::open(path)?.take(LIMIT+1).read_to_end(&mut input)?;
+    if input.len() as u64>LIMIT {return Err(io::Error::new(io::ErrorKind::InvalidInput,"repair size limit"));}
+    let report=rainy_recover::repair::repair(kind,&input)?;
+    println!("repair\t{}\t{}\t{}\t{}\t{}\t{}",report.kind,report.status,report.original_bytes,report.repaired_bytes,report.sha256,report.diagnostics);
+    if dest=="CHECK" {return Ok(());}
+    #[cfg(all(windows,target_pointer_width="64"))]
+    {
+        let source=File::open(path)?;
+        return export::repaired_bytes(source,kind,report.bytes,dest,&mut io::stdout().lock());
+    }
+    #[cfg(not(all(windows,target_pointer_width="64")))]
+    Err(io::Error::new(io::ErrorKind::Unsupported,"repair export requires Windows x64 volume checks"))
 }
 
 fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
@@ -583,11 +591,42 @@ fn main() -> io::Result<()> {
     }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--repair-preview")){
         args.next();
-        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --repair-preview jpeg|png FILE");
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --repair-preview jpeg|png|zip|docx|xlsx|pptx|pdf|sqlite|mp4|mov FILE");
         let kind=args.next().ok_or_else(bad)?;
         let file=args.next().ok_or_else(bad)?;
         if args.next().is_some(){return Err(bad());}
         return repair_preview(kind.to_str().ok_or_else(bad)?,Path::new(&file));
+    }
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--repair-export")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --repair-export KIND FILE|OFFSET CHECK|DRIVE [IMAGE]");
+        let kind=args.next().ok_or_else(bad)?;
+        let second=args.next().ok_or_else(bad)?;
+        let dest=args.next().ok_or_else(bad)?;
+        let image=args.next();
+        if args.next().is_some(){return Err(bad());}
+        let kind=kind.to_str().ok_or_else(bad)?;
+        let dest=dest.to_str().ok_or_else(bad)?;
+        if let Some(image)=image {
+            let offset=second.to_str().and_then(|s|s.parse::<u64>().ok()).ok_or_else(bad)?;
+            let path=Path::new(&image);
+            if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image file required"));}
+            let mut file=File::open(path)?;
+            let size=file.metadata()?.len();
+            if offset>=size {return Err(bad());}
+            let limit=(size-offset).min(32*1024*1024);
+            file.seek(SeekFrom::Start(offset))?;
+            let mut input=vec![0u8;limit as usize];
+            file.read_exact(&mut input)?;
+            let report=rainy_recover::repair::repair(kind,&input)?;
+            println!("repair\t{}\t{}\t{}\t{}\t{}\t{}",report.kind,report.status,report.original_bytes,report.repaired_bytes,report.sha256,report.diagnostics);
+            if dest=="CHECK" {return Ok(());}
+            #[cfg(all(windows,target_pointer_width="64"))]
+            return export::repaired_bytes(file,kind,report.bytes,dest,&mut io::stdout().lock());
+            #[cfg(not(all(windows,target_pointer_width="64")))]
+            return Err(io::Error::new(io::ErrorKind::Unsupported,"repair export requires Windows x64 volume checks"));
+        }
+        return repair_export_file(kind,Path::new(&second),dest);
     }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--diagnose")){
         args.next();
@@ -647,7 +686,7 @@ fn main() -> io::Result<()> {
     let mut open = File::options();
     open.read(true);
     #[cfg(windows)]
-    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..))) {
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..))) {
         use std::os::windows::fs::OpenOptionsExt;
         open.share_mode(1); // deny concurrent write/delete during verification and copy
     }
@@ -722,13 +761,22 @@ mod tests {
         for (i, &(_, sig)) in SIGS.iter().enumerate() { let p = i * 31; data[p..p+sig.len()].copy_from_slice(sig); }
         let mut expected = vec![];
         for i in 0..data.len() { for &(name, sig) in SIGS { if data[i..].starts_with(sig) { expected.push((i as u64,name.to_owned())); } } }
+        for i in 0..data.len() {
+            if i+12<=data.len() && (matches!(data[i], b'R'|b'F') || &data[i+4..i+8]==b"ftyp") {
+                for name in offset_matches(&data[i..i+12]) { expected.push((i as u64, name.to_owned())); }
+            }
+            if i+4<=data.len() && data[i]==0xff && data[i+1]&0xe0==0xe0 && rainy_recover::audio_carve::mp3_header_plausible(&data[i..i+4]) {
+                expected.push((i as u64, "MP3".into()));
+            }
+        }
         expected.sort();
+        expected.dedup();
         assert_eq!(hits(&data[..]), expected);
         assert_eq!(hits(OneByte(&data)), expected);
     }
     #[test] fn candidate_header_status() {
         let mut r=io::Cursor::new(b"abc%PDF-1.7");
-        assert_eq!(inspect_candidate(&mut r,11,3,"PDF").unwrap(),("plausible-header",0));
+        assert_eq!(inspect_candidate(&mut r,11,3,"PDF").unwrap(),("extent-unverified",0));
         assert!(inspect_candidate(&mut r,11,12,"PDF").is_err());
     }
     #[test] fn candidate_false_jpeg() {

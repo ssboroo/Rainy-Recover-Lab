@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     #[test]
     fn reject_entire_invalid_selection_before_writing(){
-        for s in ["","PNG 0\nJPEG 0","ZIP 1\nPNG 9","ZIP 0 path","PDF 1"] {
+        for s in ["","PNG 0\nJPEG 0","ZIP 1\nPNG 9","ZIP 0 path","RAR 1"] {
             assert!(execute(s.as_bytes(),9,&mut Vec::new(),|_,_,_|panic!()).is_err());
         }
     }

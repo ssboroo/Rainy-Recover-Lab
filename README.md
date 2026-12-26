@@ -16,12 +16,12 @@ Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Window
 
 1. Use **Диск шалгах** to query a Windows physical disk number (metadata only). Permission or unsupported device errors appear in the log. The application never changes disk attributes.
 2. Use **Дүрс нээх** to select an existing regular image. Choose its logical sector size, then **Гүн хайлт**. Keep the source unchanged. The client holds a read-only handle while selected.
-3. Review up to 4096 JPEG, PNG, classic ZIP, WAV, static WebP and AVI candidates. Matches are tentative. Choose several checkboxes, select a separate physical destination drive and click **Сэргээх**. Confirm the count and drive. The engine rechecks each candidate and uses generated offset names. No arbitrary paths are accepted.
+3. Review up to 4096 validated candidates, including JPEG, PNG, ZIP, WAV, WebP, AVI, PDF, MP4/MOV, SQLite, Office packages, GIF, BMP, TIFF, MP3 and FLAC. Matches are tentative. Choose several checkboxes, select a separate physical destination drive and click **Сэргээх**. Confirm the count and drive. The engine rechecks each candidate and uses generated offset names. No arbitrary paths are accepted.
 4. **Зогсоох** ends the worker. Already published candidates remain. Interrupted copies may leave .partial files. The GUI log is transient. Use the command line for complete maps and checkpointed scans.
 
 The light/dark controls apply to the current session. In the results view, choose **Төрөл** or **Хавтас**, then narrow rows with the search field. Files discovered by signature have unknown paths. The NTFS/exFAT and FAT32 buttons perform separate directory scans, showing metadata only. They require a volume-relative image. Each scan replaces the current selection. Checked rows persist across filters. The confirmation count includes hidden selections.
 
-JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure and the repair preview does not save edited data. No universal format support, physical acquisition, RAID reconstruction or NAND access is included.
+JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, physical acquisition, RAID reconstruction or NAND access is included.
 
 ## Media error handling and batch selection
 
@@ -39,8 +39,11 @@ Only use authorized regular files. No physical disk acquisition. Candidate expor
 - Prefix `--partition INDEX` or `--volume-offset START --volume-length LEN` to scan or recover inside one partition. Volume images that already start at byte 0 stay unchanged.
 - `rainy-recover --geometry VOLUME_IMAGE` probes FAT32, exFAT, NTFS and ext4 at volume start.
 - `rainy-recover --fat32-deleted VOLUME_IMAGE` lists deleted short directory records under live folders as TSV. Insert an extension before the image (e.g. `--fat32-deleted jpg card.img`) to filter by extension, independent of case.
-- `rainy-recover --verify JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET IMAGE` checks extent boundaries (4 GiB limit) and reads the selected bytes into a discard sink. This does not guarantee decodability.
+- `rainy-recover --verify KIND OFFSET IMAGE` checks extent boundaries (4 GiB limit) and reads the selected bytes into a discard sink. Supported kinds include JPEG, PNG, ZIP, WAV, WEBP, AVI, PDF, MP4, MOV, SQLITE, DOCX, XLSX, PPTX, GIF, BMP, TIFF, MP3 and FLAC. This does not guarantee decodability.
+- `rainy-recover --smart-carve [512|4096] IMAGE` attempts automatic fragment reconstruction for PNG, JPEG, ZIP/OOXML, PDF and MP4/MOV and prints confidence plus the discovered map.
+- `rainy-recover --reassemble KIND OFFSET CHECK IMAGE` reports one reconstructed map. On Windows x64, replace CHECK with a destination drive to export the assembled bytes.
 - `rainy-recover --diagnose zip FILE` reports verified stored entries and Office classification hints.
+- `rainy-recover --repair-export jpeg|png|zip|docx|xlsx|pptx|pdf|sqlite|mp4 FILE CHECK` repairs a copy and prints SHA-256 plus diagnostics. Source bytes stay unchanged.
 
 FAT32 input must start at the boot sector. Paths are current parent aliases, not original long names. The deleted first byte is displayed as ?, unsafe bytes as %HH. Offsets point to directory entries, not file data. Neither extensions nor clusters guarantee surviving content. Deleted folders and orphan chains are not traversed. Output may be partial on nonzero exit (invalid chain, read failure or limits of 32 levels, 8192 directories, 65536 clusters, 64 MiB directory data or 100000 results). Never use displayed names as output paths.
 
@@ -59,7 +62,7 @@ Recover surviving deleted content with `rainy-recover --ntfs-recover RECORD CHEC
 
 ## Experimental Windows x64 candidate export
 
-Run `rainy-recover --export JPEG 4096 E: backup.img` with the **decimal** offset from a scan result and a separate writable destination drive. The command accepts contiguous JPEG, PNG, classic ZIP, WAV, static WebP and AVI candidates up to 4 GiB. Automatic scans still limit work to 16 MiB per hit. For a larger hit reported as extent-unverified, use --verify first. A failed check may also indicate damaged or unsupported data. The export command denies concurrent Windows writers, checks the candidate, streams it to a new file in the destination root in 64 KiB blocks, syncs it, compares all bytes with the source and rechecks the destination boundaries before publishing (for example, `Rainy-0000000000001000.jpeg`). Never supply directory-entry offsets, record IDs or cluster numbers as file offsets.
+Run `rainy-recover --export JPEG 4096 E: backup.img` with the **decimal** offset from a scan result and a separate writable destination drive. The command accepts contiguous validated candidates up to 4 GiB, including the original six formats plus PDF, MP4/MOV, SQLite, OOXML, GIF, BMP, TIFF, MP3 and FLAC. Automatic scans still limit work to 16 MiB per hit. For a larger hit reported as extent-unverified, use --verify first. A failed check may also indicate damaged or unsupported data. The export command denies concurrent Windows writers, checks the candidate, streams it to a new file in the destination root in 64 KiB blocks, syncs it, compares all bytes with the source and rechecks the destination boundaries before publishing (for example, `Rainy-0000000000001000.jpeg`). Never supply directory-entry offsets, record IDs or cluster numbers as file offsets.
 
 The tool requires distinct Windows disk numbers for single-extent volumes and a supported storage bus. Unknown mappings, unsupported platforms, denied metadata queries and existing filenames fail closed. Keep devices connected. Use independent local disks without storage virtualization or shared backing. Interrupted writes may leave a .partial file. Filename and directory reconstruction, fragmented export and guarantees of decodability are outside this command. Do not open untrusted output automatically. Real hardware acceptance testing is pending.
 
@@ -74,7 +77,7 @@ These commands discover signature starts sequentially without seeking to check e
 
 Output is TSV. Retain found rows only after the corresponding checkpoint or complete line. Discard uncommitted rows before restarting. Save output only on a separate safe disk. Each segment covers at most 256 MiB. A failed read stops the scan without committing that segment. Resume checks path hash, size and modification time, not file contents. Use the same binary and immutable image. No bad sectors are filled or skipped.
 
-Use --verify on individual JPEG, PNG, ZIP, WAV, WEBP or AVI offsets before export. Image capacity and individual candidate limits differ. The 4 GiB candidate limit remains. Synthetic tests exercise the end of 8 TB and 8 TiB images, not full physical media.
+Use --verify on individual validated offsets before export. Image capacity and individual candidate limits differ. The 4 GiB candidate limit remains. Synthetic tests exercise the end of 8 TB and 8 TiB images, not full physical media.
 
 ### Windows x64 candidate build (PowerShell, repository root)
 
