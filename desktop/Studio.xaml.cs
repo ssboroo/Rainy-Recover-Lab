@@ -10,6 +10,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Security.Principal;
+using System.Text.Json;
 using Microsoft.Win32;
 
 namespace RainyRecoverLab;
@@ -32,14 +33,14 @@ public partial class Studio : Window
     SourceState? source;
     CancellationTokenSource? job, preview;
     bool dark, folders, grouping, closing, ntFolders, fatFoldersMode;
-    int sector = 512, bad, saved, selected, page, failed, partitionIndex = -1, scanStage;
+    int sector = 512, bad, saved, selected, page, failed, partitionIndex = -1, scanStage, threads;
     bool capped, progressKnown;
     long readBytes, sourceSize;
     const int MaxRows = 4096;
     const int MapCount = 128;
     string? operation;
     string destLetter = "";
-    static readonly string[] kinds = ["JPEG","PNG","ZIP","WAV","WEBP","AVI","PDF","SQLITE","GIF87a","GIF89a","BMP","TIFF-LE","TIFF-BE","MP3","FLAC","MP4-ISOM","MP4-MP42","MP4-MP41","MOV","M4A","M4V","DOCX","XLSX","PPTX"];
+    static readonly string[] kinds = ["JPEG","PNG","ZIP","WAV","WEBP","AVI","PDF","SQLITE","GIF87a","GIF89a","BMP","TIFF-LE","TIFF-BE","TIFF","MP3","FLAC","MP4-ISOM","MP4-MP42","MP4-MP41","MOV","M4A","M4V","DOCX","XLSX","PPTX","CR2","CR3","NEF","ARW","DNG","RAF","MKV","WEBM","EBML","7Z","RAR","RAR4","RAR5"];
     static readonly string[] titles = ["Эх үүсвэр","Гүн хайлт","NTFS / exFAT","FAT32","Хэрэгслүүд","Бүртгэл","Тохиргоо"];
     static readonly Geometry[] navIcons = [Icons.Disk, Icons.Search, Icons.Folder, Icons.Sd, Icons.Tools, Icons.Log, Icons.Settings];
 
@@ -180,6 +181,16 @@ public partial class Studio : Window
         ShowBad.Click += (_, _) => ShowPage(4);
         LightCard.Click += (_, _) => Theme(false);
         DarkCard.Click += (_, _) => Theme(true);
+        ThreadsAuto.Click += (_, _) => SetThreads(0);
+        Threads1.Click += (_, _) => SetThreads(1);
+        Threads2.Click += (_, _) => SetThreads(2);
+        Threads4.Click += (_, _) => SetThreads(4);
+        Threads8.Click += (_, _) => SetThreads(8);
+        SetThreads(0);
+        SaveScan.Click += async (_, _) => await SaveScanSession();
+        LoadScan.Click += async (_, _) => await LoadScanSession();
+        NtTable.SelectionChanged += (_, _) => ShowFsPreview(NtTable.SelectedItem as Hit, NtPreview, NtPreviewStatus);
+        FatTable.SelectionChanged += (_, _) => ShowFsPreview(FatTable.SelectedItem as Hit, FatPreview, FatPreviewStatus);
         Closing += (_, e) => { if (job != null) { closing = true; job.Cancel(); e.Cancel = true; } else { preview?.Cancel(); guard?.Dispose(); } };
     }
 
@@ -217,6 +228,7 @@ public partial class Studio : Window
             };
             disks.Add(disk);
             DiskList.Children.Add(DiskCard(disk));
+            _ = FillHealth(disk);
         }
         DiskEmpty.Visibility = disks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (stderr.Contains("Administrator", StringComparison.OrdinalIgnoreCase) ||
@@ -261,6 +273,7 @@ public partial class Studio : Window
         meta.Children.Add(Pill(disk.Letters));
         meta.Children.Add(Pill(disk.BusType));
         meta.Children.Add(Pill(disk.MediaKind));
+        meta.Children.Add(HealthPill(disk));
         text.Children.Add(meta);
         row.Children.Add(text);
         card.Child = row;
@@ -277,6 +290,120 @@ public partial class Studio : Window
         var pill = new Border { Style = (Style)FindResource("Pill") };
         pill.Child = new TextBlock { Text = text, Foreground = (Brush)FindResource("Blue"), FontSize = 13 };
         return pill;
+    }
+
+    Border HealthPill(DiskInfo disk)
+    {
+        var pill = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 4), Margin = new Thickness(0, 0, 8, 0) };
+        var label = new TextBlock { Text = disk.HealthLabel, FontSize = 13 };
+        if (disk.HealthStatus is "warning" or "critical")
+        {
+            pill.Background = (Brush)FindResource("WarnBg");
+            label.Foreground = (Brush)FindResource("WarnInk");
+        }
+        else if (disk.HealthStatus == "healthy")
+        {
+            pill.SetResourceReference(Border.BackgroundProperty, "SoftBlue");
+            label.Foreground = (Brush)FindResource("Blue");
+        }
+        else
+        {
+            pill.SetResourceReference(Border.BackgroundProperty, "Ice");
+            label.Foreground = (Brush)FindResource("Mute");
+        }
+        pill.Child = label;
+        return pill;
+    }
+
+    async Task FillHealth(DiskInfo disk)
+    {
+        var (code, stdout, _) = await Capture(["--disk-health", disk.DevicePath, "--json"]);
+        if (code != 0 || string.IsNullOrWhiteSpace(stdout)) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout);
+            disk.HealthStatus = doc.RootElement.TryGetProperty("status", out var st) ? st.GetString() ?? "unknown" : "unknown";
+            var rec = doc.RootElement.TryGetProperty("recommendation_mn", out var r) ? r.GetString() ?? "" : "";
+            await Dispatcher.InvokeAsync(() =>
+            {
+                var idx = disks.FindIndex(d => d.Number == disk.Number);
+                if (idx >= 0 && idx < DiskList.Children.Count)
+                    DiskList.Children[idx] = DiskCard(disk);
+                if (disk.HealthStatus is "warning" or "critical")
+                {
+                    HealthBanner.Visibility = Visibility.Visible;
+                    HealthBannerText.Text = string.IsNullOrWhiteSpace(rec)
+                        ? "Дискний эрүүл мэнд муу байна. Эхлээд «Диск хуулбарлах» ашиглана уу."
+                        : rec;
+                }
+            });
+        }
+        catch { }
+    }
+
+    string[] EngineArgs(string[] command)
+    {
+        var args = new List<string> { "--progress-jsonl" };
+        if (threads > 0) { args.Add("--threads"); args.Add(threads.ToString()); }
+        args.AddRange(command);
+        return args.ToArray();
+    }
+
+    void SetThreads(int value)
+    {
+        threads = value;
+        Mark(ThreadsAuto, threads == 0);
+        Mark(Threads1, threads == 1);
+        Mark(Threads2, threads == 2);
+        Mark(Threads4, threads == 4);
+        Mark(Threads8, threads == 8);
+    }
+
+    async Task SaveScanSession()
+    {
+        if (source == null || items.Count == 0) { Status.Text = "Хадгалах хайлтын илэрц алга."; return; }
+        var dlg = new SaveFileDialog { Filter = "Хайлтын бүртгэл|*.json", FileName = "rainy-scan.json" };
+        if (dlg.ShowDialog() != true) return;
+        var payload = new
+        {
+            version = 1,
+            source = source.Path,
+            fingerprint = source.Path,
+            mode = "deep-scan",
+            timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            items = items.Select(h => new { offset = h.Offset, kind = h.Kind, size = h.SizeBytes, integrity = h.State }).ToArray()
+        };
+        await File.WriteAllTextAsync(dlg.FileName, JsonSerializer.Serialize(payload));
+        Status.Text = "Хайлтын үр дүнг хадгаллаа.";
+        Note("Хайлт хадгалсан", "Дууссан", "ok");
+    }
+
+    async Task LoadScanSession()
+    {
+        var dlg = new OpenFileDialog { Filter = "Хайлтын бүртгэл|*.json" };
+        if (dlg.ShowDialog() != true) return;
+        var (code, stdout, stderr) = await Capture(["--load-session", dlg.FileName]);
+        if (code != 0) { Status.Text = "Хадгалсан хайлтыг нээж чадсангүй. " + stderr; return; }
+        ClearResults();
+        ShowPage(1);
+        foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            Receive(line, null);
+        ShowScanStage(1);
+        Status.Text = $"{items.Count} илэрцийг хадгалсан хайлтаас нээлээ.";
+        Note("Хадгалсан хайлт нээсэн", "Дууссан", "ok");
+        Update();
+    }
+
+    void ShowFsPreview(Hit? hit, TextBlock body, TextBlock badge)
+    {
+        if (hit == null)
+        {
+            body.Text = "";
+            badge.Text = "Шалгах боломжгүй";
+            return;
+        }
+        badge.Text = hit.CanRecover ? "Хэсэгчилсэн" : "Шалгах боломжгүй";
+        body.Text = $"{hit.Name}\n{hit.Kind}  ·  {hit.Size}\n{hit.Folder}\n\nБүртгэл олдсон. Экспортлохын өмнө гинжийг шалгана уу.";
     }
 
     void ShowAccessDenied()
@@ -492,9 +619,9 @@ public partial class Studio : Window
         Progress.IsIndeterminate = true;
         ProgressNote.Text = "Нийт явц тодорхойгүй үед хувь зохиохгүй. Уншсан мужийг зураглалд харуулна.";
         if (SmartCarve.IsChecked == true)
-            await Run(SourceArgs(["--smart-carve", sector.ToString()], true));
+            await Run(EngineArgs(SourceArgs(["--smart-carve", sector.ToString()], true)));
         else
-            await Run(["--scan-resilient", sector.ToString(), source.Path]);
+            await Run(EngineArgs(["--scan-resilient", sector.ToString(), source.Path]));
         Progress.IsIndeterminate = false;
         if (Progress.Value < 1000 && progressKnown) Progress.Value = 1000;
         if (!progressKnown && job == null) Progress.Value = 1000;
@@ -512,18 +639,18 @@ public partial class Studio : Window
             ShowPage(1);
             ShowScanStage(0);
             ResetMap();
-            await Run(["--scan-resilient", sector.ToString(), source.Path]);
+            await Run(EngineArgs(["--scan-resilient", sector.ToString(), source.Path]));
             ShowScanStage(1);
         }
         else if (cmd == "--deleted")
         {
             ShowPage(2);
-            await Run(SourceArgs(["--deleted"], true));
+            await Run(EngineArgs(SourceArgs(["--deleted"], true)));
         }
         else if (cmd == "--fat32-deleted")
         {
             ShowPage(3);
-            await Run(SourceArgs(["--fat32-deleted"], true));
+            await Run(EngineArgs(SourceArgs(["--fat32-deleted"], true)));
         }
         Group(cmd != "--scan-resilient");
         Update();
@@ -536,20 +663,20 @@ public partial class Studio : Window
         {
             ntItems.Clear();
             ShowPage(2);
-            await Run(SourceArgs(["--deleted"], true));
+            await Run(EngineArgs(SourceArgs(["--deleted"], true)));
             NtCount.Text = $"{ntItems.Count} бүртгэл";
         }
         else if (kind == "fat")
         {
             fatItems.Clear();
             ShowPage(3);
-            await Run(SourceArgs(["--fat32-deleted"], true));
+            await Run(EngineArgs(SourceArgs(["--fat32-deleted"], true)));
             FatCount.Text = $"{fatItems.Count} бүртгэл";
         }
         else
         {
             ShowPage(4);
-            await Run(SourceArgs(["--ext4-deleted"], true));
+            await Run(EngineArgs(SourceArgs(["--ext4-deleted"], true)));
         }
         Update();
     }
@@ -764,12 +891,12 @@ public partial class Studio : Window
         var dest = System.IO.Path.Combine(destLetter + "\\", $"Rainy-clone-{DateTime.Now:yyyyMMddHHmmss}.img");
         var map = dest + ".map";
         ShowPage(5);
-        await Run(["--image-disk", source.Path, dest, "--mapfile", map, "--sector", sector.ToString()]);
+        await Run(EngineArgs(["--image-disk", source.Path, dest, "--mapfile", map, "--sector", sector.ToString()]));
     }
 
     async Task Describe()
     {
-        preview?.Cancel(); Photo.Source = null; Hex.Text = ""; Detail.Text = ""; PreviewError.Visibility = Visibility.Collapsed; PreviewLimit.Visibility = Visibility.Collapsed; Update();
+        preview?.Cancel(); Photo.Source = null; Hex.Text = ""; Detail.Text = ""; TextPreview.Text = ""; PreviewStatus.Text = "Шалгах боломжгүй"; PreviewError.Visibility = Visibility.Collapsed; PreviewLimit.Visibility = Visibility.Collapsed; Update();
         if (Table.SelectedItem is not Hit h || guard == null) return;
         Detail.Text = h.Name + "\n" + h.Kind + "   ·   " + h.Size + "\n\n" + h.Folder;
         if (!h.CanSave) { Detail.Text += "\n\nФайлын бүртгэл. Өгөгдлийн байрлал батлагдаагүй."; return; }
@@ -778,10 +905,47 @@ public partial class Studio : Window
         preview = token;
         try
         {
+            long previewLen = h.Kind is "JPEG" or "PNG" or "GIF" or "GIF87a" or "GIF89a" or "BMP" ? Math.Min(Math.Max(h.SizeBytes, 4096), 4L << 20) : 8192;
+            if (previewLen <= 0) previewLen = 8192;
+            var (code, stdout, _) = await Capture(["--preview", guard.Name, "--offset", h.Offset.ToString(), "--length", previewLen.ToString(), "--json"]);
+            if (token.IsCancellationRequested) return;
+            if (code == 0 && stdout.TrimStart().StartsWith("{"))
+            {
+                using var doc = JsonDocument.Parse(stdout);
+                var root = doc.RootElement;
+                var status = root.TryGetProperty("status", out var st) ? st.GetString() : "unknown";
+                PreviewStatus.Text = status switch { "intact" => "Бүрэн", "partial" => "Хэсэгчилсэн", _ => "Шалгах боломжгүй" };
+                if (root.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
+                    TextPreview.Text = tx.GetString();
+                if (root.TryGetProperty("hex", out var hex) && hex.ValueKind == JsonValueKind.Array)
+                {
+                    Hex.Text = string.Join("\n", hex.EnumerateArray().Select(row =>
+                    {
+                        var off = row.GetProperty("offset").GetInt64();
+                        var hx = row.GetProperty("hex").GetString();
+                        var ascii = row.GetProperty("ascii").GetString();
+                        return $"{off:X8}  {hx}  {ascii}";
+                    }));
+                }
+                if (root.TryGetProperty("image_base64", out var b64) && b64.ValueKind == JsonValueKind.String)
+                {
+                    var bytes = Convert.FromBase64String(b64.GetString() ?? "");
+                    using var ms = new MemoryStream(bytes);
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = ms;
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    Photo.Source = bmp;
+                    return;
+                }
+            }
             var data = new byte[64];
             int n = await RandomAccess.ReadAsync(guard.SafeFileHandle, data, h.Offset, token.Token);
             if (token.IsCancellationRequested) return;
-            Hex.Text = string.Join("\n", data.Take(n).Chunk(8).Select(a => BitConverter.ToString(a).Replace('-', ' ')));
+            if (string.IsNullOrEmpty(Hex.Text))
+                Hex.Text = string.Join("\n", data.Take(n).Chunk(8).Select(a => BitConverter.ToString(a).Replace('-', ' ')));
             if (h.Kind is not ("JPEG" or "PNG")) return;
             await Task.Delay(180, token.Token);
             using var p = new Process { StartInfo = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true } };
@@ -1008,10 +1172,19 @@ public partial class Studio : Window
         }
         switch (f[0])
         {
-            case "found" when f.Length == 3:
+            case "found" when f.Length >= 3:
                 if (items.Count >= MaxRows) { capped = true; return; }
                 if (kinds.Contains(f[2]) && long.TryParse(f[1], out var at) && offsets.Add(at))
-                    Add(new Hit { Offset = at, Kind = f[2], Name = $"0x{at:X8}" });
+                {
+                    var hit = new Hit { Offset = at, Kind = f[2], Name = $"0x{at:X8}" };
+                    if (f.Length >= 4 && long.TryParse(f[3], out var loadedSize) && loadedSize > 0)
+                    {
+                        hit.SizeBytes = loadedSize;
+                        hit.Size = FormatBytes(loadedSize);
+                    }
+                    if (f.Length >= 5) hit.State = f[4];
+                    Add(hit);
+                }
                 FoundPill.Text = $"Олдсон илэрц  {items.Count}";
                 return;
             case "reassembled" when f.Length >= 4 && long.TryParse(f[1], out var start):
@@ -1073,10 +1246,54 @@ public partial class Studio : Window
                 line = $"Диск №{f[1]}   /   {f[2]} B   /   Сектор {f[3]} B   /   Офлайн {f[4]}   /   Зөвхөн унших {f[5]}";
                 break;
         }
+        if (line.StartsWith("{", StringComparison.Ordinal) && line.Contains("\"event\":\"progress\"", StringComparison.Ordinal))
+        {
+            ApplyProgressJson(line);
+            return;
+        }
         Append(line);
     }
 
-    static void Terminate(Process p) { try { if (!p.HasExited) p.Kill(); } catch (Exception) { } }
+    void ApplyProgressJson(string line)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            long scanned = root.TryGetProperty("bytes_scanned", out var bs) ? bs.GetInt64() : 0;
+            long total = root.TryGetProperty("total_bytes", out var tb) ? tb.GetInt64() : 0;
+            int found = root.TryGetProperty("items_found", out var it) ? it.GetInt32() : items.Count;
+            double rate = root.TryGetProperty("rate_mb_s", out var rt) && rt.ValueKind == JsonValueKind.Number ? rt.GetDouble() : 0;
+            readBytes = scanned;
+            bool known = total > 0 && root.TryGetProperty("percent", out var pct) && pct.ValueKind == JsonValueKind.Number;
+            if (known)
+            {
+                progressKnown = true;
+                Progress.IsIndeterminate = false;
+                Progress.Value = Math.Clamp(pct.GetDouble() * 10.0, 0, 1000);
+                PaintMap(scanned, total);
+                sourceSize = total;
+            }
+            else
+            {
+                Progress.IsIndeterminate = true;
+            }
+            string eta = "тодорхойгүй";
+            if (known && root.TryGetProperty("eta_seconds", out var etaEl) && etaEl.ValueKind == JsonValueKind.Number)
+                eta = $"{Math.Max(0, etaEl.GetDouble()):0} сек";
+            LiveStats.Text = known
+                ? $"{FormatBytes(scanned)} / {FormatBytes(total)}   ·   {rate:0.00} MB/s   ·   {found} илэрц   ·   үлдсэн {eta}"
+                : $"{FormatBytes(scanned)} уншсан   ·   {rate:0.00} MB/s   ·   {found} илэрц   ·   нийт хэмжээ тодорхойгүй";
+            ProgressNote.Text = known
+                ? "Явцыг хөдөлгүүрийн бодит уншилтаар харуулна."
+                : "Нийт хэмжээ тодорхойгүй тул хувь харуулахгүй. Уншсан байт, хурд, олдсон тоог харуулна.";
+            Status.Text = LiveStats.Text;
+            Update();
+        }
+        catch { Append(line); }
+    }
+
+    static void Terminate(Process p) { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (Exception) { } }
 
     async Task<(int Code, string Stdout, string Stderr)> Capture(string[] args)
     {
@@ -1107,7 +1324,8 @@ public partial class Studio : Window
     {
         if (job != null) return -1;
         using var cancel = new CancellationTokenSource();
-        job = cancel; operation = args[0] == "--partition" && args.Length > 2 ? args[2] : args[0];
+        job = cancel;
+        operation = args.FirstOrDefault(a => a.StartsWith("--", StringComparison.Ordinal) && a is not ("--progress-jsonl" or "--threads" or "--partition" or "--volume-offset" or "--volume-length")) ?? args[0];
         Update(); Status.Text = "Ажиллаж байна…"; Append("› " + string.Join(" ", args));
         using var p = new Process
         {
@@ -1133,8 +1351,12 @@ public partial class Studio : Window
                 }
                 while (await reader.ReadLineAsync().ConfigureAwait(false) is string row)
                 {
-                    if (row.StartsWith("found\t", StringComparison.Ordinal) && !kinds.Contains(row[(row.LastIndexOf('\t') + 1)..])) continue;
-                    if (row.StartsWith("progress\t", StringComparison.Ordinal) && errors)
+                    if (row.StartsWith("found\t", StringComparison.Ordinal))
+                    {
+                        var parts = row.Split('\t');
+                        if (parts.Length < 3 || !kinds.Contains(parts[2])) continue;
+                    }
+                    if ((row.StartsWith("progress\t", StringComparison.Ordinal) || row.Contains("\"event\":\"progress\"", StringComparison.Ordinal)) && errors)
                     {
                         rows.Add(row);
                         await Flush();
@@ -1186,6 +1408,7 @@ public partial class Studio : Window
             SelectImage(path);
             await StartScan("--scan-resilient");
             if (items.Count != 2 || Progress.Value != 1000) throw new Exception("scan " + Log.Text);
+            if (Menu.Children.Count != 7) throw new Exception("sidebar");
             Search.Text = "0x00000001";
             if (view.Cast<Hit>().Count() != 1) throw new Exception("filter");
             Search.Clear(); Group(true); Group(false); Theme(true);

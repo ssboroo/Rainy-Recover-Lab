@@ -27,6 +27,12 @@ pub const HELP: &str = "rainy-recover IMAGE
   --smart-carve [512|4096] IMAGE
   --reassemble KIND OFFSET CHECK|DRIVE IMAGE
   --preview-hex|--preview-text|--preview-image-info IMAGE OFFSET LENGTH
+  --preview SOURCE --offset BYTES --length BYTES --json
+  --disk-health SOURCE --json
+  --save-session PATH
+  --load-session PATH
+  --threads N
+  --progress-jsonl
   --diagnose png|pdf|sqlite|video|zip FILE
   --repair-preview jpeg|png|zip|docx|xlsx|pptx|pdf|sqlite|mp4|mov FILE
   --repair-export KIND FILE|OFFSET CHECK|DRIVE [IMAGE]
@@ -182,7 +188,30 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
         Action::Partitions => partition::list(&mut file, image_size, out),
         Action::Resilient(sector) => {
             if origin == 0 && volume_len == image_size {
-                super::media::image(file, image_size, sector, out)
+                super::maybe_progress("deep-scan", image_size);
+                let result = if super::runtime_threads() > 1 && !file.is_device() {
+                    writeln!(out, "size\t{image_size}")?;
+                    let mut hits = super::collect_hits(&file, 0, image_size)?;
+                    let mut verifier = file.try_clone()?;
+                    super::reclassify_hits(&mut verifier, image_size, &mut hits)?;
+                    for (offset, kind) in &hits {
+                        writeln!(out, "found\t{offset}\t{kind}")?;
+                    }
+                    writeln!(out, "complete\t{image_size}\t0")?;
+                    out.flush()?;
+                    if let Some(path) = super::save_session_path() {
+                        let items = hits.into_iter().map(|(offset, kind)| super::session::Item {
+                            offset, kind, size: 0, integrity: "found".into()
+                        }).collect();
+                        let sess = super::session::Session::new("source", "scan-resilient", "deep-scan", items);
+                        super::session::save(&path, &sess)?;
+                    }
+                    Ok(())
+                } else {
+                    super::media::image(file, image_size, sector, out)
+                };
+                super::finish_progress();
+                result
             } else {
                 Err(io::Error::new(io::ErrorKind::Unsupported, "resilient scan uses the whole image"))
             }
@@ -194,7 +223,10 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
             run(Action::Fragments(kind,&map,drive),file,image_size,0,image_size,out)
         }
         Action::SmartCarve(cluster) => {
-            smart_carve(file, image_size, origin, volume_len, cluster, out)
+            super::maybe_progress("smart-carve", volume_len);
+            let result = smart_carve(file, image_size, origin, volume_len, cluster, out);
+            super::finish_progress();
+            result
         }
         Action::Reassemble(kind, offset, drive) => {
             reassemble_one(file, image_size, origin, kind, offset, drive, out)
@@ -211,8 +243,12 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
         }
         Action::Batch(drive) => super::batch::run(file,image_size,drive,out),
         Action::Volume(ext) => {
+            super::maybe_progress("ntfs-exfat", volume_len);
             let mut vol = window(&file, origin, volume_len)?;
-            super::volume_index::list(&mut vol, volume_len, ext, out)
+            let result = super::volume_index::list(&mut vol, volume_len, ext, out);
+            super::progress::set_bytes(volume_len);
+            super::finish_progress();
+            result
         }
         Action::Geometry => {
             let mut vol = window(&file, origin, volume_len)?;
@@ -224,8 +260,12 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
             writeln!(out, "ext4 {:?}", ext4::parse(head.get(1024..).unwrap_or_default(), volume_len))
         }
         Action::Deleted(ext) => {
+            super::maybe_progress("fat32", volume_len);
             let mut vol = window(&file, origin, volume_len)?;
-            super::fat_index::list(&mut vol, volume_len, ext, out)
+            let result = super::fat_index::list(&mut vol, volume_len, ext, out);
+            super::progress::set_bytes(volume_len);
+            super::finish_progress();
+            result
         }
         Action::NtfsRecover(record, drive) => {
             recover_file(super::fs_recover::ntfs(file.try_clone()?, origin, volume_len, record)?, file, drive, out)
@@ -234,8 +274,12 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
             recover_file(super::fs_recover::exfat(file.try_clone()?, origin, volume_len, record)?, file, drive, out)
         }
         Action::Ext4Deleted(ext) => {
+            super::maybe_progress("ext4", volume_len);
             let mut vol = window(&file, origin, volume_len)?;
-            super::ext4_index::list(&mut vol, volume_len, ext, out)
+            let result = super::ext4_index::list(&mut vol, volume_len, ext, out);
+            super::progress::set_bytes(volume_len);
+            super::finish_progress();
+            result
         }
         Action::Ext4Recover(inode, drive) => {
             recover_file(super::fs_recover::ext4(file.try_clone()?, origin, volume_len, inode)?, file, drive, out)
@@ -265,14 +309,13 @@ fn recover_file(recovered: super::fs_recover::Recovered<BlockSource>, file: Bloc
 }
 
 fn smart_carve(mut file: BlockSource, image_size: u64, origin: u64, volume_len: u64, cluster: u64, out: &mut impl Write) -> io::Result<()> {
-    let mut window = window(&file, origin, volume_len)?;
     let mut hits = Vec::new();
-    super::scan(&mut window, |offset, kind| {
-        if matches!(rainy_recover::carve::canonical(kind), "PNG"|"JPEG"|"ZIP"|"PDF"|"MP4"|"MOV") {
-            hits.push((offset, kind.to_owned()));
+    let collected = super::collect_hits(&file, origin, volume_len)?;
+    for (offset, kind) in collected {
+        if matches!(rainy_recover::carve::canonical(&kind), "PNG"|"JPEG"|"ZIP"|"PDF"|"MP4"|"MOV"|"CR2"|"CR3"|"NEF"|"ARW"|"DNG"|"RAF"|"MKV"|"WEBM") {
+            hits.push((offset, kind));
         }
-        Ok(())
-    })?;
+    }
     hits.sort();
     hits.dedup();
     for (rel, kind) in hits {

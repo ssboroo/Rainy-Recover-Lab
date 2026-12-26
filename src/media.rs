@@ -119,6 +119,7 @@ impl<R: Read+Seek> Read for Progress<'_,R> {
         let n = self.stream.read(dst)?;
         if self.stream.pos >= *self.next {
             eprintln!("progress\t{}\t{}",self.stream.pos,self.stream.size);
+            crate::progress::set_bytes(self.stream.pos);
             *self.next = self.stream.pos.saturating_add(64 << 20);
         }
         Ok(n)

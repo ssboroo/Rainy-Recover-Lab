@@ -23,7 +23,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           dotnet-version: '8.0.x'
-      - name: Publish Windows desktop and exercise GUI against Rust
+      - name: Build portable Windows package
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -38,13 +38,11 @@ jobs:
             & ./tools/sign-windows.ps1 -Thumbprint ('0' * 40) -TimestampUrl 'https://invalid.invalid'
           } catch { if ($_.Exception.Message -ne 'Signing certificate not found') { throw }; $rejected = $true }
           if (!$rejected) { throw 'Missing certificate must block signing' }
-          $hash = (Get-FileHash target/release/rainy-recover.exe).Hash
-          dotnet publish "-p:EngineSha256=$hash" desktop/RainyRecoverLab.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o portable
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Copy-Item target/release/rainy-recover.exe portable/
-          Copy-Item desktop/START-MN.txt portable/
-          Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt portable/
-          if (!(Test-Path portable/coreclr.dll) -and !(Test-Path portable/hostfxr.dll)) { throw 'Self-contained runtime missing' }
+          & ./tools/build_portable_win64.ps1 -Output portable
+          if ($LASTEXITCODE -ne 0) { throw 'Portable build failed' }
+          if (!(Test-Path portable/RainyRecoverLab.exe) -or !(Test-Path portable/rainy-recover.exe)) { throw 'Portable executables missing' }
+          if (!(Test-Path portable/LICENSE) -or !(Test-Path portable/THIRD-PARTY-NOTICES.txt) -or !(Test-Path portable/README-PORTABLE.txt)) { throw 'Portable notices missing' }
+          if (!(Test-Path RainyRecoverLab-win-x64-portable.zip) -or !(Test-Path SHA256SUMS.txt)) { throw 'Portable zip or checksums missing' }
           $proc = Start-Process -FilePath ./portable/RainyRecoverLab.exe -ArgumentList '--smoke' -PassThru -RedirectStandardError smoke.log
           if (!$proc.WaitForExit(90000)) { $proc.Kill(); throw 'Desktop smoke timeout' }
           Get-Content smoke.log
@@ -55,24 +53,19 @@ jobs:
           $bad = Start-Process -FilePath "$check/RainyRecoverLab.exe" -ArgumentList '--smoke' -PassThru
           if (!$bad.WaitForExit(30000)) { $bad.Kill(); throw 'Integrity timeout' }
           if ($bad.ExitCode -ne 23) { throw 'Integrity check failed' }
-          python tools/binary_acceptance.py portable/rainy-recover.exe > portable/ACCEPTANCE.json
-          if ($LASTEXITCODE -ne 0) { throw 'Binary acceptance failed' }
-          Get-Content portable/ACCEPTANCE.json
-          Get-ChildItem portable -File -Recurse |
-            Where-Object Name -ne 'SHA256SUMS.txt' |
-            Sort-Object FullName |
-            ForEach-Object {
-              $relative = $_.FullName.Substring((Resolve-Path portable).Path.Length).TrimStart('\','/')
-              (Get-FileHash $_.FullName).Hash + '  ' + $relative
-            } |
-            Set-Content portable/SHA256SUMS.txt -Encoding ascii
-          Get-Content portable/SHA256SUMS.txt
+          $expected = (Get-FileHash RainyRecoverLab-win-x64-portable.zip).Hash
+          $listed = (Get-Content SHA256SUMS.txt | Select-Object -First 1)
+          if ($listed -notmatch [regex]::Escape($expected)) { throw "SHA256SUMS.txt mismatch: $listed" }
+          Get-Content SHA256SUMS.txt
       - name: Check Linux release engine
         if: runner.os == 'Linux'
         run: python tools/binary_acceptance.py target/release/rainy-recover
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Rainy-Recover-Lab-Windows-x64
-          path: portable/
+          name: RainyRecoverLab-win-x64-portable
+          path: |
+            RainyRecoverLab-win-x64-portable.zip
+            SHA256SUMS.txt
           if-no-files-found: error
+          retention-days: 30

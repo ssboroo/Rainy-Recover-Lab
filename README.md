@@ -12,7 +12,7 @@ Offline portable data recovery and SSD/NAND research platform.
 
 ## Windows desktop
 
-Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Windows Actions run. Extract the whole folder to a USB drive or a working disk that is not the disk being recovered. Launch **RainyRecoverLab.exe**. Image-file mode works as an ordinary user. If physical-disk access is denied, use **Administrator эрхээр дахин нээх**. The self-contained WPF client invokes the adjacent Rust executable directly. The app keeps session state in memory and does not write settings to the registry, AppData, or the source disk.
+Download the **RainyRecoverLab-win-x64-portable** artifact (`RainyRecoverLab-win-x64-portable.zip` and `SHA256SUMS.txt`) from a successful Windows Actions run. Extract the whole folder to a USB drive or a working disk that is not the disk being recovered. Launch **RainyRecoverLab.exe**. Image-file mode works as an ordinary user. If physical-disk access is denied, use **Administrator эрхээр дахин нээх**. The self-contained WPF client invokes the adjacent Rust executable directly. The app keeps session state in memory and does not write settings to the registry, AppData, or the source disk.
 
 1. **Эх үүсвэр** lists physical disks from `rainy-recover --list-disks` and can open an `.img` / `.raw` / `.dd` file. Choose a partition and 512 or 4096 byte sectors when needed.
 2. **Гүн хайлт** runs a resilient scan, shows a read map, and lists up to 4096 validated candidates. Choose files, pick a destination on a different physical disk, confirm, then recover.
@@ -44,6 +44,10 @@ Use authorized media only. `IMAGE` may be a regular `.img`/`.raw`/`.dd` file or 
 - `rainy-recover --ext4-deleted VOLUME_IMAGE` lists deleted ext4 files with inode, size, deletion time, allocation status and reconstructed path. Recover one inode with `--ext4-recover INODE CHECK VOLUME_IMAGE`.
 - `rainy-recover --verify KIND OFFSET IMAGE` checks extent boundaries (4 GiB limit) and reads the selected bytes into a discard sink. Supported kinds include JPEG, PNG, ZIP, WAV, WEBP, AVI, PDF, MP4, MOV, SQLITE, DOCX, XLSX, PPTX, GIF, BMP, TIFF, MP3 and FLAC. This does not guarantee decodability.
 - `rainy-recover --smart-carve [512|4096] IMAGE` attempts automatic fragment reconstruction for PNG, JPEG, ZIP/OOXML, PDF and MP4/MOV and prints confidence plus the discovered map.
+- `rainy-recover --threads N --progress-jsonl ...` runs chunked multi-threaded carving and writes throttled JSONL progress to stderr. `percent` and `eta_seconds` are `null` when total size is unknown.
+- `rainy-recover --preview SOURCE --offset BYTES --length BYTES --json` returns a read-only hex/text/image preview slice.
+- `rainy-recover --disk-health SOURCE --json` reports read-only health. Unknown SMART data returns `status: "unknown"` instead of crashing.
+- `rainy-recover --save-session PATH` / `--load-session PATH` store and reopen scan findings without rescanning.
 - `rainy-recover --reassemble KIND OFFSET CHECK IMAGE` reports one reconstructed map. On Windows x64, replace CHECK with a destination drive to export the assembled bytes.
 - `rainy-recover --diagnose zip FILE` reports verified stored entries and Office classification hints.
 - `rainy-recover --repair-export jpeg|png|zip|docx|xlsx|pptx|pdf|sqlite|mp4 FILE CHECK` repairs a copy and prints SHA-256 plus diagnostics. Source bytes stay unchanged.

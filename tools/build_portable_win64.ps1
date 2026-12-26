@@ -31,6 +31,7 @@ Copy-Item target/release/rainy-recover.exe $Output
 Copy-Item desktop/START-MN.txt $Output
 Copy-Item LICENSE $Output
 Copy-Item THIRD-PARTY-NOTICES.txt $Output
+Copy-Item README-PORTABLE.txt $Output
 
 $gui = Join-Path $Output 'RainyRecoverLab.exe'
 $engine = Join-Path $Output 'rainy-recover.exe'
@@ -51,4 +52,14 @@ Get-ChildItem $Output -File -Recurse |
     } |
     Set-Content (Join-Path $Output 'SHA256SUMS.txt') -Encoding ascii
 
+$zip = 'RainyRecoverLab-win-x64-portable.zip'
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Compress-Archive -Path (Join-Path $Output '*') -DestinationPath $zip -Force
+$zipHash = (Get-FileHash $zip).Hash
+@(
+    "$zipHash  $zip"
+    Get-Content (Join-Path $Output 'SHA256SUMS.txt')
+) | Set-Content SHA256SUMS.txt -Encoding ascii
+
 Write-Host "Portable package ready: $Output"
+Write-Host "Archive ready: $zip"

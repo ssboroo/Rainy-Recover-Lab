@@ -78,6 +78,7 @@ pub fn extent(r: &mut (impl Read + Seek), base: u64, limit: u64) -> io::Result<u
     let mut ftyp = false;
     let mut moov = false;
     let mut mdat = false;
+    let mut moof = false;
     for (i, b) in list.iter().enumerate() {
         if &b.kind == b"ftyp" {
             if b.size < 16 {
@@ -88,6 +89,9 @@ pub fn extent(r: &mut (impl Read + Seek), base: u64, limit: u64) -> io::Result<u
         if &b.kind == b"moov" {
             moov = true;
         }
+        if &b.kind == b"moof" {
+            moof = true;
+        }
         if &b.kind == b"mdat" && b.size > b.header {
             mdat = true;
         }
@@ -95,7 +99,7 @@ pub fn extent(r: &mut (impl Read + Seek), base: u64, limit: u64) -> io::Result<u
             return Err(bad());
         }
     }
-    if !ftyp || !moov || !mdat {
+    if !ftyp || !mdat || !(moov || moof) {
         return Err(bad());
     }
     let last = list.last().unwrap();

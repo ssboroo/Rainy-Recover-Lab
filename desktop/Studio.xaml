@@ -250,6 +250,9 @@
                     <TextBlock Text="Холбогдсон дискийг зөвхөн унших горимоор сонгоно" Style="{StaticResource Heading}" Margin="0,4,0,0"/>
                   </StackPanel>
                 </DockPanel>
+                <Border x:Name="HealthBanner" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,6" Visibility="Collapsed" Margin="0,0,0,12">
+                  <TextBlock x:Name="HealthBannerText" Foreground="{DynamicResource WarnInk}" TextWrapping="Wrap"/>
+                </Border>
                 <DockPanel x:Name="AdminNotice" Visibility="Collapsed" Margin="0,0,0,12">
                   <Button x:Name="Elevate" DockPanel.Dock="Right" Content="Administrator эрхээр дахин нээх"/>
                   <TextBlock Style="{StaticResource Caption}" Foreground="{DynamicResource WarnInk}" VerticalAlignment="Center"
@@ -336,7 +339,8 @@
               <Border Style="{StaticResource Pill}"><TextBlock x:Name="ReadWaitPill" Foreground="{DynamicResource Blue}" Text="… хүлээгдэж буй"/></Border>
               <Border Style="{StaticResource Pill}"><TextBlock x:Name="FoundPill" Foreground="{DynamicResource Blue}" Text="Олдсон илэрц  0"/></Border>
             </WrapPanel>
-            <TextBlock x:Name="ProgressNote" Style="{StaticResource Caption}" Margin="0,0,0,12"/>
+            <TextBlock x:Name="ProgressNote" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+            <TextBlock x:Name="LiveStats" Style="{StaticResource Caption}" FontFamily="Consolas" Margin="0,0,0,12"/>
             <UniformGrid x:Name="ReadMap" Columns="16" Rows="8"/>
           </DockPanel>
 
@@ -347,6 +351,8 @@
             <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
               <Button x:Name="Types" Content="Төрөл" Margin="0,0,8,0"/>
               <Button x:Name="Folders" Content="Хавтас" Margin="0,0,8,0"/>
+              <Button x:Name="SaveScan" Content="Хайлт хадгалах" Margin="0,0,8,0"/>
+              <Button x:Name="LoadScan" Content="Хадгалсан хайлт нээх" Margin="0,0,8,0"/>
               <TextBox x:Name="Search" Width="240" ToolTip="Хайх ..." />
               <Border x:Name="CapPill" Style="{StaticResource Pill}" Visibility="Collapsed" Margin="8,6,0,0">
                 <TextBlock Text="4 096 илэрц харууллаа  ·  Харагдах мөрийн хязгаар" Foreground="{DynamicResource Blue}" FontSize="13"/>
@@ -396,7 +402,11 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                   <StackPanel>
                     <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
+                    <Border x:Name="PreviewBadge" Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
+                      <TextBlock x:Name="PreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
+                    </Border>
                     <Image x:Name="Photo" MaxHeight="180" Stretch="Uniform" Margin="0,0,0,8"/>
+                    <TextBlock x:Name="TextPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,0,0,8"/>
                     <TextBlock x:Name="Detail" Style="{StaticResource Caption}"/>
                     <TextBlock x:Name="PreviewError" Style="{StaticResource Caption}" Foreground="{DynamicResource ErrInk}" Visibility="Collapsed" Text="Зургийг харуулж чадсангүй"/>
                     <Button x:Name="PreviewLimit" Content="Хязгаар шалгах" Visibility="Collapsed" Margin="0,8,0,0"/>
@@ -483,6 +493,18 @@
             <TextBlock x:Name="NtCount" VerticalAlignment="Center"/>
             <TextBlock x:Name="NtWhy" Style="{StaticResource Caption}" Margin="12,0" VerticalAlignment="Center"/>
           </DockPanel>
+          <DockPanel>
+          <Border DockPanel.Dock="Right" Width="280" Style="{StaticResource Card}" Margin="8,0,0,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel>
+                <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
+                <Border Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
+                  <TextBlock x:Name="NtPreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
+                </Border>
+                <TextBlock x:Name="NtPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap"/>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
           <DataGrid x:Name="NtTable">
             <DataGrid.Columns>
               <DataGridTemplateColumn Width="36">
@@ -503,6 +525,7 @@
               <DataGridTextColumn Header="Төрөл" Width="80" Binding="{Binding Kind}"/>
             </DataGrid.Columns>
           </DataGrid>
+          </DockPanel>
         </DockPanel>
 
         <!-- 4. FAT32 -->
@@ -522,6 +545,18 @@
             <TextBlock x:Name="FatCount" VerticalAlignment="Center"/>
             <TextBlock x:Name="FatWhy" Style="{StaticResource Caption}" Margin="12,0" VerticalAlignment="Center"/>
           </DockPanel>
+          <DockPanel>
+          <Border DockPanel.Dock="Right" Width="280" Style="{StaticResource Card}" Margin="8,0,0,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel>
+                <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
+                <Border Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
+                  <TextBlock x:Name="FatPreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
+                </Border>
+                <TextBlock x:Name="FatPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap"/>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
           <DataGrid x:Name="FatTable">
             <DataGrid.Columns>
               <DataGridTemplateColumn Width="36">
@@ -542,6 +577,7 @@
               <DataGridTextColumn Header="Төрөл" Width="80" Binding="{Binding Kind}"/>
             </DataGrid.Columns>
           </DataGrid>
+          </DockPanel>
         </DockPanel>
 
         <!-- 5. Хэрэгслүүд -->
@@ -650,6 +686,19 @@
               </StackPanel>
             </Button>
           </WrapPanel>
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="Хайлтын урсгал" Style="{StaticResource Heading}"/>
+              <TextBlock Style="{StaticResource Caption}" Text="Автомат горим нь компьютерийн цөмийн тоонд тулгуурлана. Хамгийн ихдээ 8 урсгал." Margin="0,0,0,8"/>
+              <WrapPanel>
+                <Button x:Name="ThreadsAuto" Content="Автомат" Margin="0,0,8,8"/>
+                <Button x:Name="Threads1" Content="1" Margin="0,0,8,8"/>
+                <Button x:Name="Threads2" Content="2" Margin="0,0,8,8"/>
+                <Button x:Name="Threads4" Content="4" Margin="0,0,8,8"/>
+                <Button x:Name="Threads8" Content="8" Margin="0,0,8,8"/>
+              </WrapPanel>
+            </StackPanel>
+          </Border>
           <Border Style="{StaticResource Card}">
             <StackPanel>
               <TextBlock Text="Холбоо барих ба Лиценз" Style="{StaticResource Heading}"/>

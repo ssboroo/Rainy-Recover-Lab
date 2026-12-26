@@ -41,6 +41,14 @@ public sealed class DiskInfo
     public required bool Offline { get; init; }
     public required string Model { get; init; }
     public required string DriveLetters { get; init; }
+    public string HealthStatus { get; set; } = "unknown";
+    public string HealthLabel => HealthStatus switch
+    {
+        "healthy" => "Хэвийн",
+        "warning" => "Анхаарал",
+        "critical" => "Эрсдэлтэй",
+        _ => "Тодорхойгүй"
+    };
     public string MediaKind => Icons.MediaKind(BusType, Removable, Model);
     public Geometry Icon => Icons.ForMedia(MediaKind);
     public string Title => $"Диск № {Number}";

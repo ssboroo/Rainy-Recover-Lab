@@ -1,7 +1,11 @@
+pub mod archive_carve;
 pub mod audio_carve;
 pub mod bmp_carve;
 pub mod catalog;
 pub mod carve;
+pub mod json;
+pub mod mkv_carve;
+pub mod raw_carve;
 pub mod exfat;
 pub mod ext4;
 pub mod fat32;

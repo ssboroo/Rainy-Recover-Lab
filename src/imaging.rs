@@ -270,6 +270,7 @@ pub fn copy_with_map<R: Read + Seek>(
                     map.mark(pos, want as u64, Status::Finished);
                     recovered += want as u64;
                     pos += want as u64;
+                    crate::progress::set_bytes(pos);
                 }
                 Err(e) if media_error(&e) => {
                     // Isolate to sector granularity. Never write SOURCE.
@@ -380,6 +381,9 @@ pub fn run(plan: ImagePlan, out: &mut impl Write) -> io::Result<()> {
         return Err(invalid("mapfile must be distinct from the destination image"));
     }
     let size = src.len();
+    if crate::progress::requested() {
+        crate::progress::enable("image-disk", size);
+    }
     let sector = plan.sector.unwrap_or(src.sector());
     let resume = plan.dest.exists() || plan.mapfile.exists();
     if resume && !(plan.dest.exists() && plan.mapfile.exists()) {
