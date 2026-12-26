@@ -93,6 +93,7 @@ fn walk(
         if window.limit()!=0 {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof,format!("short image; retry --resume {token}")));
         }
+        crate::progress::set_bytes(stop);
         unchanged()?;
         if stop < end {
             writeln!(out,"checkpoint\t{id}-{stop}-{end}")?;

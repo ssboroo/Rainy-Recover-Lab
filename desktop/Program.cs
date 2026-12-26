@@ -15,7 +15,7 @@ static class Program
             // No shell, codecs chosen explicitly. Only emit a bounded pixel buffer.
             try {
                 if (format is not ("JPEG" or "PNG")) return 1;
-                using var file = File.OpenRead(path);
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 file.Position = long.Parse(pos);
                 int n = (int)Math.Min(file.Length-file.Position,16L<<20);
                 if (n<=0) return 1;
@@ -52,7 +52,7 @@ static class Program
             digest=string.IsNullOrEmpty(digest) ? actual : digest;
 #endif
             if(!actual.Equals(digest,StringComparison.OrdinalIgnoreCase)) {
-                if(!smoke) MessageBox.Show("Хөдөлгүүрийн файл тохирохгүй байна. Нэг багцаас хоёр EXE файлыг дахин задлаарай.","RAINY RECOVER LAB");
+                if(!smoke) MessageBox.Show("Хөдөлгүүр таарахгүй байна — RainyRecoverLab.exe болон rainy-recover.exe файлыг нэг багцаас дахин задална уу.","Rainy Recover Lab");
                 return 23;
             }
             var app = new Application();
@@ -64,7 +64,7 @@ static class Program
             return app.Run(window);
         } catch(Exception e) {
             Console.Error.WriteLine(e);
-            if(!smoke) MessageBox.Show(e.Message,"RAINY RECOVER LAB");
+            if(!smoke) MessageBox.Show(e.Message,"Rainy Recover Lab");
             return 1;
         }
     }

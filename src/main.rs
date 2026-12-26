@@ -16,6 +16,10 @@ mod disks;
 mod imaging;
 mod ext4_index;
 mod ntfs_journal;
+mod progress;
+mod scan_mt;
+mod session;
+mod disk_health;
 use rainy_recover::{jpeg_carve, pdf_repair, png_carve, png_repair, preview, riff, sqlite_repair, video_repair, zip_carve};
 
 mod validate;
@@ -32,6 +36,7 @@ const SIGS: &[(&str, &[u8])] = &[
     ("GIF89a", b"GIF89a"),
     ("TIFF-LE", b"II\x2a\x00"),
     ("TIFF-BE", b"MM\x00\x2a"),
+    ("RAF", b"FUJIFILMCCD-RAW"),
     ("7Z", b"7z\xbc\xaf\x27\x1c"),
     ("RAR4", b"Rar!\x1a\x07\x00"),
     ("RAR5", b"Rar!\x1a\x07\x01\x00"),
@@ -207,6 +212,7 @@ const OFFSET_RULES: &[(&str, usize, &[u8], usize, &[u8])] = &[
  ("AVIF",4,b"ftyp",8,b"avif"),("AVIF-SEQUENCE",4,b"ftyp",8,b"avis"),
  ("3GP",4,b"ftyp",8,b"3gp4"),("3G2",4,b"ftyp",8,b"3g2a"),
  ("CR3",4,b"ftyp",8,b"crx "),("JP2-BRAND",4,b"ftyp",8,b"jp2 "),
+ ("CR2",0,b"II\x2a\x00",8,b"CR\x02\x00"),
 ];
 fn offset_matches(b:&[u8])->impl Iterator<Item=&'static str>+'_ {
  OFFSET_RULES.iter().filter_map(move |&(name,a,x,c,y)|{
@@ -222,7 +228,7 @@ fn offset_matches(b:&[u8])->impl Iterator<Item=&'static str>+'_ {
 }
 
 const CHUNK: usize = 1024 * 1024;
-const OVERLAP: usize = 15;
+const OVERLAP: usize = 31;
 
 fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()>) -> io::Result<()> {
     let mut buf = vec![0u8; CHUNK + OVERLAP];
@@ -273,6 +279,113 @@ fn scan<R: Read>(mut reader: R, mut emit: impl FnMut(u64, &str) -> io::Result<()
     Ok(())
 }
 
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PROGRESS_JSONL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SAVE_SESSION: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+fn runtime_threads() -> usize {
+    let n = THREADS.load(std::sync::atomic::Ordering::SeqCst);
+    scan_mt::resolve_threads(if n == 0 { None } else { Some(n) })
+}
+
+fn take_global_flags(args: &mut Vec<std::ffi::OsString>) -> io::Result<()> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--progress-jsonl" {
+            PROGRESS_JSONL.store(true, std::sync::atomic::Ordering::SeqCst);
+            args.remove(i);
+            continue;
+        }
+        if args[i] == "--threads" {
+            let n = args.get(i + 1).and_then(|s| s.to_str()).and_then(|s| s.parse::<usize>().ok()).ok_or_else(commands::usage)?;
+            if n == 0 || n > 64 {
+                return Err(commands::usage());
+            }
+            THREADS.store(n, std::sync::atomic::Ordering::SeqCst);
+            args.drain(i..=i + 1);
+            continue;
+        }
+        if args[i] == "--save-session" {
+            let path = args.get(i + 1).ok_or_else(commands::usage)?;
+            *SAVE_SESSION.lock().map_err(|_| io::Error::other("session lock"))? = Some(path.into());
+            args.drain(i..=i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn maybe_progress(phase: &str, total: u64) {
+    if PROGRESS_JSONL.load(std::sync::atomic::Ordering::SeqCst) {
+        progress::request();
+        progress::enable(phase, total);
+    }
+}
+
+fn finish_progress() {
+    progress::finish();
+}
+
+fn save_session_path() -> Option<std::path::PathBuf> {
+    SAVE_SESSION.lock().ok().and_then(|g| g.clone())
+}
+
+fn collect_hits(file: &BlockSource, origin: u64, volume_len: u64) -> io::Result<Vec<(u64, String)>> {
+    scan_mt::collect_with(file, origin, volume_len, runtime_threads(), OVERLAP, |reader| {
+        let mut hits = Vec::new();
+        scan(reader, |off, kind| {
+            hits.push((off, kind.to_owned()));
+            Ok(())
+        })?;
+        Ok(hits)
+    })
+}
+
+fn preview_json_cmd(args: &[std::ffi::OsString]) -> io::Result<()> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "usage: rainy-recover --preview SOURCE --offset BYTES --length BYTES --json");
+    let mut source = None;
+    let mut offset = None;
+    let mut length = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--offset" {
+            offset = args.get(i + 1).and_then(|s| s.to_str()?.parse().ok());
+            i += 2;
+            continue;
+        }
+        if args[i] == "--length" {
+            length = args.get(i + 1).and_then(|s| s.to_str()?.parse().ok());
+            i += 2;
+            continue;
+        }
+        if args[i] == "--json" {
+            json = true;
+            i += 1;
+            continue;
+        }
+        if source.is_none() {
+            source = Some(args[i].clone());
+            i += 1;
+            continue;
+        }
+        return Err(bad());
+    }
+    if !json {
+        return Err(bad());
+    }
+    let path = source.ok_or_else(bad)?;
+    let offset = offset.ok_or_else(bad)?;
+    let length = length.ok_or_else(bad)?;
+    let class = source::classify_path(&path.to_string_lossy());
+    let mut file = BlockSource::open_classified(Path::new(&path).to_path_buf(), class, false)?;
+    let size = file.len();
+    let body = preview::json_preview(&mut file, size, offset, length)?;
+    println!("{body}");
+    Ok(())
+}
+
 // Bound per-candidate work; larger candidates remain unverified.
 const VERIFY_LIMIT: u64 = 16 * 1024 * 1024;
 fn inspect_candidate(r: &mut (impl Read + Seek), size: u64, offset: u64, kind: &str) -> io::Result<(&'static str, u64)> {
@@ -293,7 +406,8 @@ fn inspect_with_budget(r: &mut (impl Read + Seek), size: u64, offset: u64, kind:
         "WAV" | "WEBP" | "AVI" => riff::extent(r,offset,limit,kind),
         "PDF" | "SQLITE" | "GIF" | "GIF87a" | "GIF89a" | "BMP" | "TIFF" | "TIFF-LE" | "TIFF-BE"
         | "MP3" | "FLAC" | "MP4" | "MOV" | "MP4-ISOM" | "MP4-MP42" | "MP4-MP41" | "M4A" | "M4V"
-        | "DOCX" | "XLSX" | "PPTX" => rainy_recover::carve::extent(r,kind,offset,limit),
+        | "DOCX" | "XLSX" | "PPTX" | "CR2" | "CR3" | "NEF" | "ARW" | "DNG" | "RAF" | "MKV" | "WEBM"
+        | "EBML" | "7Z" | "RAR" | "RAR4" | "RAR5" => rainy_recover::carve::extent(r,kind,offset,limit),
         _ => return Ok((header.label(),0)),
     };
     match result {
@@ -575,6 +689,27 @@ fn resolve_volume(file: &mut BlockSource, size: u64, spec: VolumeSpec) -> io::Re
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--preview")){
+        args.next();
+        let rest: Vec<_> = args.collect();
+        return preview_json_cmd(&rest);
+    }
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--disk-health")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --disk-health SOURCE --json");
+        let path=args.next().ok_or_else(bad)?;
+        let json = args.next().as_deref() == Some(std::ffi::OsStr::new("--json"));
+        if args.next().is_some() { return Err(bad()); }
+        return disk_health::run(Path::new(&path), json || true, &mut io::stdout().lock());
+    }
+    if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--load-session")){
+        args.next();
+        let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --load-session PATH");
+        let path=args.next().ok_or_else(bad)?;
+        if args.next().is_some(){return Err(bad());}
+        let session=session::load(Path::new(&path))?;
+        return session::emit(&session, &mut io::stdout().lock());
+    }
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--preview-image-info")){
         args.next();
         let bad=||io::Error::new(io::ErrorKind::InvalidInput,"usage: rainy-recover --preview-image-info IMAGE OFFSET LENGTH");
@@ -671,6 +806,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     let mut rest: Vec<_> = args.collect();
+    take_global_flags(&mut rest)?;
     if matches!(rest.as_slice(), [arg] if arg == "--help") {
         println!("{}", commands::HELP);
         return Ok(());
@@ -680,7 +816,12 @@ fn main() -> io::Result<()> {
     }
     if rest.first().is_some_and(|arg| arg == "--image-disk") {
         let plan = imaging::parse_args(&rest[1..])?;
-        return imaging::run(plan, &mut io::stdout().lock());
+        if PROGRESS_JSONL.load(std::sync::atomic::Ordering::SeqCst) {
+            progress::request();
+        }
+        let result = imaging::run(plan, &mut io::stdout().lock());
+        finish_progress();
+        return result;
     }
     if let [cmd, id] = rest.as_slice() {
         if cmd == "--disk-info" {
@@ -713,49 +854,61 @@ fn main() -> io::Result<()> {
             large_scan::Plan::Full if origin != 0 || volume_len != size => large_scan::Plan::Range(origin, volume_len),
             other => other,
         };
-        return large_scan::run(f, p, plan);
+        maybe_progress("deep-scan", volume_len);
+        let result = large_scan::run(f, p, plan);
+        finish_progress();
+        return result;
     }
     if let Some(action) = action {
         return commands::run(action, f, size, origin, volume_len, &mut io::stdout().lock());
     }
+    maybe_progress("deep-scan", volume_len);
     let mut verifier = BufReader::new(f.try_clone()?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
-    let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));
-    std::thread::scope(|scope| -> io::Result<()> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<(u64, String)>(256);
-        let worker_output = &output;
-        let worker = scope.spawn(move || -> io::Result<()> {
-            while let Ok((offset, kind)) = rx.recv() {
-                let (status, length) = inspect_candidate(&mut verifier, size, offset, &kind)?;
-                let mut out = worker_output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
-                writeln!(out, "checked\t{offset}\t{kind}\t{status}\t{length}")?;
-                if kind=="ZIP" && status=="extent-checked" && length<=VERIFY_LIMIT {
-                    verifier.seek(SeekFrom::Start(offset))?;
-                    let mut package=vec![0;length as usize];verifier.read_exact(&mut package)?;
-                    for subtype in zip_subtypes(&package){writeln!(out,"subtype\t{offset}\t{subtype}\tname-evidence")?;}
+    let mut hits = collect_hits(&f, origin, volume_len)?;
+    reclassify_hits(&mut verifier, size, &mut hits)?;
+    let mut session_items = Vec::new();
+    let mut out = io::BufWriter::new(io::stdout());
+    for (rel, kind) in hits {
+        let offset = origin.checked_add(rel).ok_or_else(|| io::Error::other("offset overflow"))?;
+        writeln!(out, "found\t{offset}\t{kind}")?;
+        let (status, length) = inspect_candidate(&mut verifier, size, offset, &kind)?;
+        writeln!(out, "checked\t{offset}\t{kind}\t{status}\t{length}")?;
+        if kind=="ZIP" && status=="extent-checked" && length<=VERIFY_LIMIT {
+            verifier.seek(SeekFrom::Start(offset))?;
+            let mut package=vec![0;length as usize];verifier.read_exact(&mut package)?;
+            for subtype in zip_subtypes(&package){writeln!(out,"subtype\t{offset}\t{subtype}\tname-evidence")?;}
+        }
+        session_items.push(session::Item { offset, kind, size: length, integrity: status.to_owned() });
+        progress::add_items(1);
+    }
+    writeln!(out, "complete")?;
+    out.flush()?;
+    if let Some(path) = SAVE_SESSION.lock().ok().and_then(|g| g.clone()) {
+        let sess = session::Session::new(&p.to_string_lossy(), &session::fingerprint(p, size), "deep-scan", session_items);
+        session::save(&path, &sess)?;
+    }
+    finish_progress();
+    Ok(())
+}
+
+fn reclassify_hits(r: &mut (impl Read + Seek), size: u64, hits: &mut Vec<(u64, String)>) -> io::Result<()> {
+    for (offset, kind) in hits.iter_mut() {
+        if matches!(kind.as_str(), "TIFF-LE" | "TIFF-BE") {
+            if let Ok(raw) = rainy_recover::raw_carve::classify_tiff(r, *offset, size.saturating_sub(*offset).min(VERIFY_LIMIT)) {
+                if raw != "TIFF" {
+                    *kind = raw.to_owned();
                 }
-                out.flush()?;
             }
-            Ok(())
-        });
-        let mut window = rainy_recover::partition::Window::new(f, origin, volume_len)?;
-        let scanned = scan(&mut window, |offset, kind| {
-            let offset = origin.checked_add(offset).ok_or_else(|| io::Error::other("offset overflow"))?;
-            {
-                let mut out = output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
-                writeln!(out, "found\t{offset}\t{kind}")?;
-                out.flush()?;
+        } else if kind == "EBML" {
+            if let Ok(doc) = rainy_recover::mkv_carve::doctype(r, *offset, size.saturating_sub(*offset).min(4096)) {
+                *kind = doc.to_owned();
             }
-            tx.send((offset, kind.to_owned())).map_err(|_| io::Error::other("validation worker stopped"))
-        });
-        drop(tx);
-        let checked = worker.join().map_err(|_| io::Error::other("validation worker panicked"))?;
-        checked?;
-        scanned?;
-        let mut out = output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
-        writeln!(out, "complete")?;
-        out.flush()
-    })
+        }
+    }
+    hits.sort();
+    hits.dedup();
+    Ok(())
 }
 
 #[cfg(test)]

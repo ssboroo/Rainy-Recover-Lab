@@ -4,7 +4,8 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 pub const EXPORTABLE: &[&str] = &[
     "JPEG", "PNG", "ZIP", "WAV", "WEBP", "AVI", "PDF", "MP4", "MOV", "SQLITE", "DOCX", "XLSX", "PPTX",
     "GIF", "GIF87a", "GIF89a", "BMP", "TIFF", "TIFF-LE", "TIFF-BE", "MP3", "FLAC", "MP4-ISOM", "MP4-MP42",
-    "MP4-MP41", "M4A", "M4V",
+    "MP4-MP41", "M4A", "M4V", "CR2", "CR3", "NEF", "ARW", "DNG", "RAF", "MKV", "WEBM", "EBML", "7Z",
+    "RAR", "RAR4", "RAR5",
 ];
 
 pub fn exportable(kind: &str) -> bool {
@@ -16,6 +17,8 @@ pub fn canonical(kind: &str) -> &str {
         "GIF87a" | "GIF89a" => "GIF",
         "TIFF-LE" | "TIFF-BE" => "TIFF",
         "MP4-ISOM" | "MP4-MP42" | "MP4-MP41" | "M4A" | "M4V" => "MP4",
+        "EBML" => "MKV",
+        "RAR4" | "RAR5" => "RAR",
         other => other,
     }
 }
@@ -40,6 +43,16 @@ pub fn extension(kind: &str) -> &'static str {
         "TIFF" => "tiff",
         "MP3" => "mp3",
         "FLAC" => "flac",
+        "CR2" => "cr2",
+        "CR3" => "cr3",
+        "NEF" => "nef",
+        "ARW" => "arw",
+        "DNG" => "dng",
+        "RAF" => "raf",
+        "MKV" => "mkv",
+        "WEBM" => "webm",
+        "7Z" => "7z",
+        "RAR" => "rar",
         _ => "bin",
     }
 }
@@ -88,6 +101,10 @@ pub fn extent(r: &mut (impl Read + Seek), kind: &str, base: u64, limit: u64) -> 
             let buf = read_limit(r, base, limit)?;
             crate::audio_carve::flac_extent(buf.as_slice(), limit)
         }
+        "CR2" | "CR3" | "NEF" | "ARW" | "DNG" | "RAF" => crate::raw_carve::extent(r, kind, base, limit),
+        "MKV" | "WEBM" => crate::mkv_carve::extent(r, base, limit),
+        "7Z" => crate::archive_carve::sevenz_extent(r, base, limit),
+        "RAR" => crate::archive_carve::rar_extent(r, base, limit),
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported carve kind")),
     }
 }

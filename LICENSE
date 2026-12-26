@@ -1,0 +1,41 @@
+Rainy Recover Lab
+Commercial Proprietary License
+
+Copyright (c) 2026 Rainy Studio. All rights reserved.
+
+This software and its accompanying documentation, including the Rainy Recover Lab
+Windows desktop application and the rainy-recover engine, are proprietary
+commercial products of Rainy Studio.
+
+1. Grant
+   Subject to a separate written commercial agreement or purchase from Rainy
+   Studio, the licensee may install and run the unmodified portable package on
+   computers the licensee owns or controls.
+
+2. Restrictions
+   The licensee may not copy, modify, reverse engineer, decompile, disassemble,
+   rent, lease, sublicense, or redistribute the software except as expressly
+   permitted in writing by Rainy Studio or as allowed by applicable law that
+   cannot be waived.
+
+3. Portable use
+   The official Windows x64 package is intended to run from a folder or USB
+   drive without installation. The licensee remains responsible for using the
+   software only on media they are authorized to examine, and for keeping
+   recovered files on a separate destination disk.
+
+4. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+   RAINY STUDIO BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING
+   FROM THE USE OF THE SOFTWARE.
+
+5. Third-party components
+   Redistributed Microsoft .NET runtime files remain under the MIT license
+   reproduced in THIRD-PARTY-NOTICES.txt. The rainy-recover engine in this
+   repository uses no third-party Rust crates.
+
+6. Contact
+   Rainy Studio
+   business@rainy.studio
