@@ -1,7 +1,8 @@
 //! Sequential signature discovery. No image-sized allocation or per-hit seeks.
+use crate::source::BlockSource;
 use std::{
-    ffi::OsString, fs::File, hash::{Hash, Hasher},
-    io::{self, Read, Seek, SeekFrom, Write}, path::Path, time::UNIX_EPOCH,
+    ffi::OsString, hash::{Hash, Hasher},
+    io::{self, Read, Seek, SeekFrom, Write}, path::Path,
 };
 
 const STEP: u64 = 256 * 1024 * 1024;
@@ -26,13 +27,13 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "invalid range or checkpoint for this image")
 }
 
-fn identity(file: &File, path: &Path) -> io::Result<(u64, String)> {
-    let meta = file.metadata()?;
-    let stamp = meta.modified()?.duration_since(UNIX_EPOCH).map_err(|_| invalid())?.as_nanos();
+fn identity(file: &BlockSource, path: &Path) -> io::Result<(u64, String)> {
+    let size = file.len();
+    let stamp = file.identity_stamp()?;
     // Accidental mismatch guard only. No claim of content authentication.
     let mut tag = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut tag);
-    Ok((meta.len(), format!("v1-{}-{stamp}-{:016x}", meta.len(), tag.finish())))
+    Ok((size, format!("v1-{}-{stamp}-{:016x}", size, tag.finish())))
 }
 
 fn bounds(plan: Plan<'_>, size: u64, id: &str) -> io::Result<(u64,u64)> {
@@ -49,8 +50,12 @@ fn bounds(plan: Plan<'_>, size: u64, id: &str) -> io::Result<(u64,u64)> {
     Ok((start,end))
 }
 
-pub fn run(mut file: File, path: &Path, plan: Plan<'_>) -> io::Result<()> {
-    let path = path.canonicalize()?;
+pub fn run(mut file: BlockSource, path: &Path, plan: Plan<'_>) -> io::Result<()> {
+    let path = if file.is_device() {
+        path.to_path_buf()
+    } else {
+        path.canonicalize()?
+    };
     let (size,id) = identity(&file,&path)?;
     let (start,end) = bounds(plan,size,&id)?;
     let check = file.try_clone()?;

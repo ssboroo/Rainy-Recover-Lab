@@ -50,6 +50,61 @@ fn read_only_commands() {
 }
 
 #[test]
+fn list_disks_and_image_disk_cli() {
+    let listed = Command::new(env!("CARGO_BIN_EXE_rainy-recover")).arg("--list-disks").output().unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    assert!(text.starts_with("disk_number\tdevice_path\tsize_bytes\tsector_bytes\tbus_type\tremovable\tread_only\toffline\tmodel\tdrive_letters"), "{text}");
+    for line in text.lines().skip(1) {
+        assert_eq!(line.split('\t').count(), 10, "{line}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("rainy-image-disk-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("source.img");
+    let dest = dir.join("clone.img");
+    let map = dir.join("clone.map");
+    let data: Vec<u8> = (0..4096).map(|i| (i % 173) as u8).collect();
+    fs::write(&src, &data).unwrap();
+    let imaged = Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--image-disk", src.to_str().unwrap(), dest.to_str().unwrap(), "--mapfile", map.to_str().unwrap(), "--sector", "512"])
+        .output().unwrap();
+    assert!(imaged.status.success(), "{imaged:?}");
+    assert_eq!(fs::read(&dest).unwrap(), data);
+    assert_eq!(fs::read(&src).unwrap(), data);
+    let map_text = fs::read_to_string(&map).unwrap();
+    assert!(map_text.contains('+'), "{map_text}");
+    let resumed = Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--image-disk", src.to_str().unwrap(), dest.to_str().unwrap(), "--mapfile", map.to_str().unwrap()])
+        .output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert_eq!(fs::read(&dest).unwrap(), data);
+    let orphan = dir.join("orphan.img");
+    fs::write(&orphan, b"partial").unwrap();
+    let again = Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--image-disk", src.to_str().unwrap(), orphan.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!again.status.success());
+    let alias = Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--image-disk", src.to_str().unwrap(), src.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!alias.status.success());
+    assert_eq!(fs::read(&src).unwrap(), data);
+    let scan = Command::new(env!("CARGO_BIN_EXE_rainy-recover")).arg(&src).output().unwrap();
+    assert!(scan.status.success(), "{scan:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn physical_path_open_errors_are_actionable() {
+    let missing = if cfg!(windows) { r"\\.\PhysicalDrive31" } else { "/dev/rainy-missing-disk" };
+    let out = Command::new(env!("CARGO_BIN_EXE_rainy-recover")).args(["--partitions", missing]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.is_empty());
+}
+
+#[test]
 fn fat32_deleted_preserves_parent_and_filters_extension() {
     use std::io::{Seek, SeekFrom, Write};
     let path = std::env::temp_dir().join(format!("rainy-fat-{}.img", std::process::id()));

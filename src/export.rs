@@ -1,14 +1,15 @@
 //! A candidate is checked with bounded buffers, then published on a different physical disk.
+use crate::source::BlockSource;
 use std::{fs::File, io::{self, Write}};
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]
-pub fn run(_: File, _: &str, _: u64, _: &str, _: &mut impl Write) -> io::Result<()> {
+pub fn run(_: BlockSource, _: &str, _: u64, _: &str, _: &mut impl Write) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
 }
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]
 #[allow(dead_code)]
-pub fn recovered(_: File, _: crate::fs_recover::Recovered<File>, _: &str, _: &mut impl Write) -> io::Result<()> {
+pub fn recovered(_: BlockSource, _: crate::fs_recover::Recovered<BlockSource>, _: &str, _: &mut impl Write) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
 }
 
@@ -86,7 +87,7 @@ fn reject_batch_remapping() {
 }
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]
-pub fn run_pinned(file:File,kind:&str,offset:u64,drive:&str,out:&mut impl Write,_:&mut BatchTarget)->io::Result<()> {
+pub fn run_pinned(file:BlockSource,kind:&str,offset:u64,drive:&str,out:&mut impl Write,_:&mut BatchTarget)->io::Result<()> {
     run(file,kind,offset,drive,out)
 }
 
@@ -154,6 +155,33 @@ pub(crate) mod win {
         Ok(id)
     }
 
+    pub(crate) fn source_file_disks(file: &File) -> io::Result<Vec<u32>> {
+        let guid = volume(file, false)?;
+        Ok(vec![disk(&guid)?])
+    }
+
+    fn source_mapping(source: &BlockSource) -> io::Result<(Option<String>, Vec<u32>)> {
+        if source.is_device() {
+            let ids = source.source_disk_numbers()?;
+            if ids.is_empty() {
+                return Err(denied());
+            }
+            return Ok((None, ids));
+        }
+        let guid = volume(source.as_file(), false)?;
+        Ok((Some(guid.clone()), vec![disk(&guid)?]))
+    }
+
+    fn reject_overlap(src_guid: &Option<String>, src_ids: &[u32], dst_guid: &str, dst_id: u32) -> io::Result<()> {
+        if src_guid.as_ref().is_some_and(|g| g.eq_ignore_ascii_case(dst_guid)) {
+            return Err(denied());
+        }
+        if src_ids.iter().any(|&id| id == dst_id) {
+            return Err(denied());
+        }
+        Ok(())
+    }
+
     fn publish(path: &str, source: &mut (impl io::Read + io::Seek), offset: u64, length: u64, kind: &str) -> io::Result<()> {
         if std::path::Path::new(path).try_exists()? {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists,"destination exists"));
@@ -186,7 +214,7 @@ pub(crate) mod win {
         Ok(())
     }
 
-    pub fn run(source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
+    pub fn run(source: BlockSource, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
         run_pinned(source,kind,offset,drive,out,&mut super::BatchTarget::default())
     }
 
@@ -203,20 +231,27 @@ pub(crate) mod win {
         publish(&path,&mut reader,0,length,kind)
     }
 
-    pub fn session(source:&File,drive:&str,rows:&[(String,u64)],resume:Option<&str>,pin:&mut BatchTarget,out:&mut impl Write)->io::Result<()> {
-        use std::os::windows::fs::MetadataExt;
+    pub fn session(source:&BlockSource,drive:&str,rows:&[(String,u64)],resume:Option<&str>,pin:&mut BatchTarget,out:&mut impl Write)->io::Result<()> {
+        use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
         let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
-        let src=volume(source,false)?;
         let dst=volume(&root,true)?;
-        if src.eq_ignore_ascii_case(&dst){return Err(denied());}
-        pin.check(&dst,disk(&src)?,disk(&dst)?)?;
-        let meta=source.metadata()?;
-        let mut name=vec![0u16;32768];
-        let n=unsafe{GetFinalPathNameByHandleW(source.as_raw_handle(),name.as_mut_ptr(),32768,1)} as usize;
-        if n==0 || n>=name.len(){return Err(denied());}
-        // Identity hint, not authentication. Avoid recording the original pathname.
-        let path_id=name[..n].iter().fold(14695981039346656037u64,|a,v|(a^u64::from(*v)).wrapping_mul(1099511628211));
-        let identity=format!("{path_id:016X} {} {} {dst}",meta.len(),meta.last_write_time());
+        let (src_guid, src_ids)=source_mapping(source)?;
+        let dst_id=disk(&dst)?;
+        reject_overlap(&src_guid,&src_ids,&dst,dst_id)?;
+        pin.check(&dst,src_ids[0],dst_id)?;
+        let (path_id, stamp) = if source.is_device() {
+            let path_id=source.open_path().bytes().fold(14695981039346656037u64,|a,v|(a^u64::from(v)).wrapping_mul(1099511628211));
+            (path_id, 0u64)
+        } else {
+            let meta=source.as_file().metadata()?;
+            let mut name=vec![0u16;32768];
+            let n=unsafe{GetFinalPathNameByHandleW(source.as_file().as_raw_handle(),name.as_mut_ptr(),32768,1)} as usize;
+            if n==0 || n>=name.len(){return Err(denied());}
+            // Identity hint, not authentication. Avoid recording the original pathname.
+            let path_id=name[..n].iter().fold(14695981039346656037u64,|a,v|(a^u64::from(*v)).wrapping_mul(1099511628211));
+            (path_id, meta.last_write_time())
+        };
+        let identity=format!("{path_id:016X} {} {stamp} {dst}", source.len());
         let header=crate::batch::session_header(&identity,rows);
         if let Some(h)=resume {
             if h!=header && h!=format!("RAINY1 {identity} {}",rows.len()){return Err(denied());}
@@ -246,11 +281,11 @@ pub(crate) mod win {
         writeln!(out,"repaired-candidate\t{path}\t{len}")
     }
 
-    pub fn recovered(source:File,mut recovered:crate::fs_recover::Recovered<File>,drive:&str,out:&mut impl Write)->io::Result<()> {
+    pub fn recovered(source:BlockSource,mut recovered:crate::fs_recover::Recovered<BlockSource>,drive:&str,out:&mut impl Write)->io::Result<()> {
         let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
-        let src=volume(&source,false)?;
         let dst=volume(&root,true)?;
-        if src.eq_ignore_ascii_case(&dst) || disk(&src)?==disk(&dst)? {return Err(denied());}
+        let (src_guid, src_ids)=source_mapping(&source)?;
+        reject_overlap(&src_guid,&src_ids,&dst,disk(&dst)?)?;
         if !recovered.complete {return Err(io::Error::new(io::ErrorKind::InvalidData,"partial recovery is not exported"));}
         let name=crate::payload::safe_name(&recovered.name);
         let path=format!(r"{dst}\Rainy-{name}");
@@ -302,11 +337,11 @@ pub(crate) mod win {
         Ok(())
     }
 
-    pub fn assembled(source:File,mut chain:crate::fragments::Chain<File>,kind:&str,map:&str,drive:&str,out:&mut impl Write)->io::Result<()> {
+    pub fn assembled(source:BlockSource,mut chain:crate::fragments::Chain<BlockSource>,kind:&str,map:&str,drive:&str,out:&mut impl Write)->io::Result<()> {
         let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
-        let src=volume(&source,false)?;
         let dst=volume(&root,true)?;
-        if src.eq_ignore_ascii_case(&dst) || disk(&src)?==disk(&dst)? {return Err(denied());}
+        let (src_guid, src_ids)=source_mapping(&source)?;
+        reject_overlap(&src_guid,&src_ids,&dst,disk(&dst)?)?;
         let first=map.split(':').next().unwrap().parse::<u64>().map_err(|_|denied())?;
         let path=format!(r"{dst}\Rainy-parts-{first:016X}.{}",kind.to_ascii_lowercase());
         let len=chain.len;
@@ -314,16 +349,15 @@ pub(crate) mod win {
         writeln!(out,"assembled-candidate\t{path}\t{len}")
     }
 
-    pub fn run_pinned(mut source: File, kind: &str, offset: u64, drive: &str, out: &mut impl Write, pin:&mut super::BatchTarget) -> io::Result<()> {
+    pub fn run_pinned(mut source: BlockSource, kind: &str, offset: u64, drive: &str, out: &mut impl Write, pin:&mut super::BatchTarget) -> io::Result<()> {
         let root = OpenOptions::new().access_mode(0).custom_flags(0x02000000)
             .open(format!("{drive}\\"))?;
-        let src = volume(&source,false)?;
         let dst = volume(&root,true)?;
-        if src.eq_ignore_ascii_case(&dst) { return Err(denied()); }
-        let length = candidate(&mut source,kind,offset)?;
-        let src_id = disk(&src)?;
+        let (src_guid, src_ids) = source_mapping(&source)?;
         let dst_id = disk(&dst)?;
-        pin.check(&dst,src_id,dst_id)?;
+        reject_overlap(&src_guid, &src_ids, &dst, dst_id)?;
+        let length = candidate(&mut source,kind,offset)?;
+        pin.check(&dst,src_ids[0],dst_id)?;
         let name = format!("Rainy-{offset:016X}.{}", kind.to_ascii_lowercase());
         let path = format!(r"{dst}\{name}");
         // Replaying an identical selection reuses only byte-identical completed files.
@@ -347,8 +381,8 @@ pub(crate) mod win {
     #[test]
     fn same_drive_refused_before_publish() {
         let exe = std::env::current_exe().unwrap();
-        let src = File::open(&exe).unwrap();
-        let v = volume(&src,false).unwrap();
+        let src = crate::source::BlockSource::open(&exe, false).unwrap();
+        let v = volume(src.as_file(),false).unwrap();
         let root = OpenOptions::new().access_mode(0).custom_flags(0x02000000)
             .open(format!("{v}\\")).unwrap();
         assert_eq!(volume(&root,true).unwrap(),v);

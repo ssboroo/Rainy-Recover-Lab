@@ -1,7 +1,7 @@
 //! Recover deleted NTFS, exFAT and ext4 file bytes from a volume-relative image.
 use rainy_recover::{exfat, ntfs, partition::Window};
+use crate::source::BlockSource;
 use std::{
-    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
 };
 
@@ -143,7 +143,7 @@ fn recover_ntfs_data(
     data.ok_or_else(invalid)
 }
 
-pub fn ntfs(file: File, origin: u64, volume_len: u64, record: u64) -> io::Result<Recovered<File>> {
+pub fn ntfs(file: BlockSource, origin: u64, volume_len: u64, record: u64) -> io::Result<Recovered<BlockSource>> {
     let mut vol = Window::new(file.try_clone()?, origin, volume_len)?;
     let mut boot = [0u8; 512];
     read_at(&mut vol, 0, &mut boot)?;
@@ -282,7 +282,7 @@ fn find_exfat(vol: &mut (impl Read + Seek), g: &exfat::Geometry, fat: &[u8], clu
     found.ok_or_else(invalid)
 }
 
-pub fn exfat(file: File, origin: u64, volume_len: u64, first_cluster: u64) -> io::Result<Recovered<File>> {
+pub fn exfat(file: BlockSource, origin: u64, volume_len: u64, first_cluster: u64) -> io::Result<Recovered<BlockSource>> {
     let mut vol = Window::new(file.try_clone()?, origin, volume_len)?;
     let mut boot = [0u8; 512];
     read_at(&mut vol, 0, &mut boot)?;
@@ -312,7 +312,7 @@ pub fn exfat(file: File, origin: u64, volume_len: u64, first_cluster: u64) -> io
     Ok(Recovered { fs: "exFAT", name: deleted.name, size: deleted.size, integrity, complete, payload })
 }
 
-pub fn ext4(file: File, origin: u64, volume_len: u64, inode: u64) -> io::Result<Recovered<File>> {
+pub fn ext4(file: BlockSource, origin: u64, volume_len: u64, inode: u64) -> io::Result<Recovered<BlockSource>> {
     let mut vol = Window::new(file.try_clone()?, origin, volume_len)?;
     let (g, info, mapped, name, integrity) = crate::ext4_index::load_deleted(&mut vol, volume_len, inode)?;
     if info.size == 0 {
@@ -346,7 +346,7 @@ pub fn ext4(file: File, origin: u64, volume_len: u64, inode: u64) -> io::Result<
     Ok(Recovered { fs: "ext4", name, size: info.size, integrity, complete: payload.len() == info.size, payload })
 }
 
-pub fn check(mut recovered: Recovered<File>, out: &mut impl Write) -> io::Result<()> {
+pub fn check(mut recovered: Recovered<BlockSource>, out: &mut impl Write) -> io::Result<()> {
     let mut sink = io::sink();
     let n = io::copy(&mut recovered.payload, &mut sink)?;
     if n != recovered.size { return Err(invalid()); }

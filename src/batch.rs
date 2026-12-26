@@ -1,4 +1,5 @@
-use std::{collections::HashSet,fs::File,io::{self,Read,Write}};
+use crate::source::BlockSource;
+use std::{collections::HashSet,io::{self,Read,Write}};
 
 // Corruption detection only. Never treat an imported session as trusted.
 #[cfg(any(test,all(windows,target_pointer_width="64")))]
@@ -76,7 +77,7 @@ fn execute(input:impl Read,size:u64,out:&mut impl Write,
     Ok(())
 }
 
-pub fn run(file:File,size:u64,drive:&str,out:&mut impl Write)->io::Result<()> {
+pub fn run(file:BlockSource,size:u64,drive:&str,out:&mut impl Write)->io::Result<()> {
     let mut target=super::export::BatchTarget::default();
     let mut input=String::new();
     io::stdin().lock().take(131073).read_to_string(&mut input)?;

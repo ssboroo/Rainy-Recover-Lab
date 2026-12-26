@@ -1,7 +1,7 @@
 # RAINY RECOVER LAB
 Offline portable data recovery and SSD/NAND research platform.
 
-**Status:** Experimental Rust engine and Windows x64 desktop preview. Physical acquisition is disabled.
+**Status:** Experimental Rust engine and Windows x64 desktop preview. Physical sources are opened strictly read-only. Independent hardware lab validation remains pending.
 
 - Windows x64 portable ZIP; no installer.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
@@ -21,18 +21,20 @@ Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Window
 
 The light/dark controls apply to the current session. In the results view, choose **Төрөл** or **Хавтас**, then narrow rows with the search field. Files discovered by signature have unknown paths. The NTFS/exFAT and FAT32 buttons perform separate directory scans, showing metadata only. They require a volume-relative image. Each scan replaces the current selection. Checked rows persist across filters. The confirmation count includes hidden selections.
 
-JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, physical acquisition, RAID reconstruction or NAND access is included.
+JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, RAID reconstruction or NAND access is included.
 
 ## Media error handling and batch selection
 
+- `rainy-recover --list-disks` prints connected physical drives as TSV: `disk_number`, `device_path`, `size_bytes`, `sector_bytes`, `bus_type`, `removable`, `read_only`, `offline`, `model`, `drive_letters`. On Windows this probes `\\.\PhysicalDrive0`..`31` with read-only handles. If Administrator rights are missing, the command reports `access_denied` and asks to run as Administrator instead of crashing.
 - `rainy-recover --disk-info 1` requests size, logical sector, offline and read-only flags. No sector contents are returned. The raw read test is ignored by default, checks both flags, and is limited to 8 MiB. Independent physical lab validation remains pending.
+- `rainy-recover --image-disk SOURCE DEST_IMAGE [--mapfile PATH] [--sector 512|4096]` clones a physical drive or image into a raw file. When SOURCE is a physical disk or raw volume, DEST_IMAGE must live on a different physical disk. When SOURCE is a regular image file, DEST_IMAGE may be another path; the source file itself and existing destination files are never overwritten. Unreadable sectors are zero-filled in the destination only. A ddrescue-style mapfile records finished and bad ranges so an interrupted copy can resume without re-reading those sectors. SOURCE is never written.
 - `rainy-recover --scan-resilient 512 backup.img` (or 4096) uses 64 KiB blocks. On selected media errors it isolates sectors and retries a failed sector once. TSV rows **bad** contain decimal start and length. Lost bytes are never synthesized and signatures cannot span gaps. The final status is **partial** if any gap remains. Stop after 16 consecutive or 4096 total missing sectors. Short reads and non-media errors abort. This mode does not support --resume. The operating system can delay a read.
 - `rainy-recover --export-batch E: backup.img` reads up to 4096 distinct selections from standard input, one per line (e.g. `JPEG 4096` and `ZIP 900000`). End input with EOF. All syntax is validated before any output file is created. Existing files and invalid candidates are reported separately. Other errors stop the batch. Never use untrusted metadata as shell commands.
 
 ## Image analysis
 
 Build with `cargo build --release`, run `cargo test` and use `rainy-recover --help`.
-Only use authorized regular files. No physical disk acquisition. Candidate export is experimental on Windows x64.
+Use authorized media only. `IMAGE` may be a regular `.img`/`.raw`/`.dd` file or a read-only physical path (`\\.\PhysicalDriveN`, `\\.\X:`, `PhysicalDriveN`, `--disk N`, or `/dev/...`). Candidate export is experimental on Windows x64 and still requires a separate physical destination disk.
 
 - `rainy-recover IMAGE` streams signature candidates. See --help for identification, preview and diagnostic options.
 - `rainy-recover --partitions DISK_IMAGE` lists MBR (including extended) or GPT partitions after header and CRC checks.
@@ -70,7 +72,7 @@ The tool requires distinct Windows disk numbers for single-extent volumes and a 
 
 ## Large disk images (including 8 TB)
 
-Use a regular, unchanged image of an authorized disk. No direct physical drive access.
+Use an unchanged image or a read-only physical source of an authorized disk.
 These commands discover signature starts sequentially without seeking to check every hit:
 
 - `rainy-recover --scan-large backup.img` scans the full image.

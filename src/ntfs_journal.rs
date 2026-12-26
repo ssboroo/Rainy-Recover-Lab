@@ -1,9 +1,7 @@
 //! Read-only `$UsnJrnl:$J` history. Names are evidence, not host paths.
 use rainy_recover::{ntfs, partition::Window};
-use std::{
-    fs::File,
-    io::{self, Read, Seek, SeekFrom, Write},
-};
+use crate::source::BlockSource;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid or missing NTFS USN journal")
@@ -78,7 +76,7 @@ fn load_stream(vol: &mut (impl Read + Seek), data: &ntfs::DataAttr, cluster: u64
     Ok(out)
 }
 
-pub fn list(file: File, origin: u64, volume_len: u64, out: &mut impl Write) -> io::Result<()> {
+pub fn list(file: BlockSource, origin: u64, volume_len: u64, out: &mut impl Write) -> io::Result<()> {
     let mut vol = Window::new(file, origin, volume_len)?;
     let mut boot = [0u8; 512];
     read_at(&mut vol, 0, &mut boot)?;
