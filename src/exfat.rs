@@ -116,3 +116,107 @@ pub fn assess_contiguous(bitmap:&[u8],g:&Geometry,file:&DeletedFile)->Allocation
  #[test]fn rejects_reused(){let mut out=Vec::new();assert!(extract(&mut Cursor::new(vec![0;2560]),&mut out,&g(),&file(),&[2],2560).is_err());assert!(out.is_empty());}
  #[test]fn rejects_outside_image(){let mut out=Vec::new();assert!(extract(&mut Cursor::new(vec![0;1200]),&mut out,&g(),&file(),&[0],1200).is_err());assert!(out.is_empty());}
  }
+
+#[derive(Debug,PartialEq,Eq)]
+pub enum ChainEnd{End,Free,Bad,Invalid,Loop,Limit}
+/// Follow an exFAT FAT or a NoFatChain contiguous run. Deleted chains may stop early.
+pub fn chain(fat:&[u8],g:&Geometry,file:&DeletedFile,limit:usize)->(Vec<u64>,ChainEnd){
+ if file.size==0{return (Vec::new(),ChainEnd::End);}
+ if g.cluster_bytes==0||file.first_cluster<2{return (Vec::new(),ChainEnd::Invalid);}
+ let needed=file.size/g.cluster_bytes+u64::from(file.size%g.cluster_bytes!=0);
+ if needed==0||needed>limit.min(65536) as u64{return (Vec::new(),ChainEnd::Limit);}
+ if file.contiguous_hint{
+  let mut out=Vec::new();
+  for n in 0..needed{
+   let c=file.first_cluster+n;
+   if g.offset(c).is_none(){return (out,ChainEnd::Invalid);}
+   out.push(c);
+  }
+  return (out,ChainEnd::End);
+ }
+ let mut seen=std::collections::BTreeSet::new();
+ let mut out=Vec::new();
+ let mut n=file.first_cluster;
+ loop{
+  if g.offset(n).is_none(){return (out,ChainEnd::Invalid);}
+  if !seen.insert(n){return (out,ChainEnd::Loop);}
+  if out.len()>=limit.min(65536){return (out,ChainEnd::Limit);}
+  let Some(i)=n.checked_mul(4).and_then(|x|usize::try_from(x).ok()) else{return (out,ChainEnd::Invalid);};
+  let Some(v)=i.checked_add(4).and_then(|end|fat.get(i..end)) else{return (out,ChainEnd::Invalid);};
+  let next=u32::from_le_bytes(v.try_into().unwrap()) as u64;
+  out.push(n);
+  if out.len() as u64==needed{
+   return (out, ChainEnd::End);
+  }
+  match next{
+   0=>return (out,ChainEnd::Free),
+   0xffff_fff7=>return (out,ChainEnd::Bad),
+   0xffff_fff8..=0xffff_ffff=>return (out,ChainEnd::End),
+   1|0xffff_fff0..=0xffff_fff6=>return (out,ChainEnd::Invalid),
+   _=>n=next
+  }
+ }
+}
+
+pub fn assess_chain(bitmap:&[u8],g:&Geometry,nodes:&[u64])->Allocation{
+ if nodes.is_empty(){return Allocation::Free;}
+ let mut unknown=false;
+ for &n in nodes{
+  match allocation(bitmap,g,n){
+   Allocation::Allocated=>return Allocation::Allocated,
+   Allocation::Unknown=>unknown=true,
+   Allocation::Free=>{}
+  }
+ }
+ if unknown{Allocation::Unknown}else{Allocation::Free}
+}
+
+/// Copy a recovered cluster chain. Caller isolates the destination.
+pub fn copy_chain(r:&mut(impl std::io::Read+std::io::Seek),w:&mut impl std::io::Write,g:&Geometry,nodes:&[u64],size:u64,image_len:u64)->std::io::Result<()>{
+ use std::io::{Error,ErrorKind,SeekFrom};
+ let bad=||Error::new(ErrorKind::InvalidData,"invalid or incomplete exFAT cluster chain");
+ if g.cluster_bytes==0||nodes.len()>65536{return Err(bad());}
+ let needed=if size==0{0}else{size/g.cluster_bytes+u64::from(size%g.cluster_bytes!=0)};
+ if needed!=nodes.len() as u64{return Err(bad());}
+ let mut seen=std::collections::BTreeSet::new();
+ let mut left=size;let mut buf=[0u8;8192];
+ for &n in nodes{
+  let offset=g.offset(n).ok_or_else(bad)?;
+  let take=left.min(g.cluster_bytes);
+  if !seen.insert(n)||offset.checked_add(take).filter(|v|*v<=image_len).is_none(){return Err(bad());}
+  r.seek(SeekFrom::Start(offset))?;
+  let mut remaining=take;left-=take;
+  while remaining>0{
+   let count=remaining.min(buf.len() as u64) as usize;
+   r.read_exact(&mut buf[..count])?;
+   w.write_all(&buf[..count])?;
+   remaining-=count as u64;
+  }
+ }
+ w.flush()
+}
+
+pub fn allocation_status(a:Allocation)->&'static str{
+ match a{Allocation::Free=>"free",Allocation::Allocated=>"allocated",Allocation::Unknown=>"unknown"}
+}
+
+#[cfg(test)]mod chain_tests{
+ use super::*;
+ fn g()->Geometry{Geometry{sector:512,cluster_bytes:512,heap:1024,clusters:10,root:2}}
+ fn file(contig:bool)->DeletedFile{DeletedFile{name:"a.bin".into(),first_cluster:3,size:600,valid_size:600,contiguous_hint:contig}}
+ #[test]fn contiguous(){assert_eq!(chain(&[],&g(),&file(true),8).0,vec![3,4]);}
+ #[test]fn fat_link(){
+  let mut fat=vec![0u8;48];
+  fat[12..16].copy_from_slice(&5u32.to_le_bytes());
+  fat[20..24].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+  assert_eq!(chain(&fat,&g(),&file(false),8),(vec![3,5],ChainEnd::End));
+ }
+ #[test]fn copy_fragmented(){
+  let mut img=vec![0u8;1024+10*512];
+  img[1024+512..1024+1024].fill(1);
+  img[1024+3*512..1024+3*512+512].fill(2);
+  let mut out=Vec::new();
+  copy_chain(&mut std::io::Cursor::new(img),&mut out,&g(),&[3,5],600,1024+10*512).unwrap();
+  assert_eq!(out.len(),600);assert_eq!(&out[512..],&[2u8;88]);
+ }
+}

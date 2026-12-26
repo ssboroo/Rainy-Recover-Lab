@@ -65,9 +65,10 @@ fn parse_base_record(b:&[u8], expected_flags:usize)->Option<DeletedRecord>{
  if len<24||len%8!=0||p+len>used{return None;}
  let a=&b[p..p+len];p+=len;
  if a[8]>1{return None;}
- if kind==0x20{return None;}
  if kind==0x80&&a[9]==0{if data_seen{return None;}data_seen=true;}
  if a[8]!=0{continue;}
+ if kind==0x20{continue;}
+ if a[9]!=0{continue;}
  let n=u32::from_le_bytes(a[16..20].try_into().ok()?) as usize;
  let off=u16::from_le_bytes(a[20..22].try_into().ok()?) as usize;
  if off<24{return None;}
@@ -91,7 +92,7 @@ fn parse_base_record(b:&[u8], expected_flags:usize)->Option<DeletedRecord>{
  #[test]fn corrupt(){let mut b=record();b[52]=0;assert!(deleted_record(&b).is_none());}
 }
 
-#[derive(Debug,PartialEq,Eq)]
+#[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Run{pub vcn:u64,pub lcn:Option<u64>,pub clusters:u64}
 /// Decode mapping pairs from a validated nonresident attribute.
 /// Sparse runs are represented explicitly; no allocation ownership is inferred.
@@ -124,6 +125,9 @@ pub fn runs(b:&[u8],start_vcn:u64,volume_clusters:u64,limit:usize)->Option<Vec<R
 
 #[derive(Debug,PartialEq,Eq)]
 pub enum Allocation{Free,Allocated,Unknown}
+pub fn allocation_status(a:&Allocation)->&'static str{
+ match a{Allocation::Free=>"free",Allocation::Allocated=>"allocated",Allocation::Unknown=>"unknown"}
+}
 /// Assess supplied runs against a verified volume bitmap. Free does not prove original data survives.
 pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
  let mut budget=1048576u64;
@@ -259,4 +263,178 @@ pub fn compare_mirror(primary:&[u8],mirror:&[u8],sector:usize)->MirrorEvidence{
  #[test]fn fallback(){let b=rec();assert_eq!(compare_mirror(&[],&b,512),MirrorEvidence::MirrorOnly);}
  #[test]fn conflict(){let b=rec();let mut c=b.clone();c[100]=1;assert_eq!(compare_mirror(&b,&c,512),MirrorEvidence::Conflict);}
  #[test]fn neither(){assert_eq!(compare_mirror(&[],&[],512),MirrorEvidence::Neither);}
+}
+
+#[derive(Debug,PartialEq,Eq)]
+pub struct AttrRef{pub kind:u32,pub start_vcn:u64,pub record:u64,pub name_len:u8}
+#[derive(Debug,PartialEq,Eq)]
+pub struct DataAttr{
+ pub resident:Option<Vec<u8>>,
+ pub runs:Vec<Run>,
+ pub size:u64,
+ pub initialized:u64,
+ pub start_vcn:u64,
+ pub flags:u16,
+}
+
+fn u16le(b:&[u8],i:usize)->u16{u16::from_le_bytes([b[i],b[i+1]])}
+fn u32le(b:&[u8],i:usize)->u32{u32::from_le_bytes(b[i..i+4].try_into().unwrap())}
+fn u64le(b:&[u8],i:usize)->u64{u64::from_le_bytes(b[i..i+8].try_into().unwrap())}
+
+fn walk_attrs(b:&[u8])->Option<Vec<&[u8]>>{
+ if b.len()<48||!b.starts_with(b"FILE"){return None;}
+ let used=u32le(b,24) as usize;
+ let mut p=u16le(b,20) as usize;
+ if used>b.len()||p<48||p%8!=0||p>=used{return None;}
+ let mut out=Vec::new();
+ while p+4<=used{
+  let kind=u32le(b,p);
+  if kind==0xffffffff{return Some(out);}
+  if p+16>used{return None;}
+  let len=u32le(b,p+4) as usize;
+  if len<24||len%8!=0||p+len>used{return None;}
+  out.push(&b[p..p+len]);
+  p+=len;
+ }
+ None
+}
+
+/// Attribute-list entries from a resident or already-assembled list buffer.
+pub fn attribute_list(b:&[u8])->Option<Vec<AttrRef>>{
+ let mut p=0usize;let mut out=Vec::new();
+ while p+26<=b.len(){
+  let kind=u32le(b,p);
+  if kind==0||kind==0xffffffff{break;}
+  let len=u16le(b,p+4) as usize;
+  if len<26||p+len>b.len()||out.len()>=1024{return None;}
+  out.push(AttrRef{kind,start_vcn:u64le(b,p+8),record:u64le(b,p+16)&0xffff_ffff_ffff,name_len:b[p+6]});
+  p+=len;
+ }
+ if out.is_empty(){None}else{Some(out)}
+}
+
+fn resident_value(a:&[u8])->Option<&[u8]>{
+ if a[8]!=0||a.len()<24{return None;}
+ let n=u32le(a,16) as usize;
+ let off=u16le(a,20) as usize;
+ a.get(off..off.checked_add(n)?)
+}
+
+fn nonresident_runs(a:&[u8],volume_clusters:u64)->Option<(Vec<Run>,u64,u64,u64,u16)>{
+ if a[8]!=1||a.len()<64{return None;}
+ let start=u64le(a,16);
+ let flags=u16le(a,12);
+ let size=u64le(a,48);
+ let initialized=u64le(a,56);
+ let off=u16le(a,32) as usize;
+ if off<64||initialized>size{return None;}
+ let runs=runs(a.get(off..)?,start,volume_clusters,65536)?;
+ Some((runs,size,initialized,start,flags))
+}
+
+/// Unnamed $DATA and optional $ATTRIBUTE_LIST from a fixup-validated record.
+#[allow(clippy::type_complexity)]
+pub fn record_data(b:&[u8],volume_clusters:u64)->Option<(Option<DataAttr>,Option<Vec<u8>>,Option<(Vec<Run>,u64)>)>{
+ let mut data=None;let mut list_res=None;let mut list_runs=None;
+ for a in walk_attrs(b)?{
+  let kind=u32le(a,0);
+  if a[9]!=0{continue;}
+  if kind==0x20{
+   if a[8]==0{list_res=Some(resident_value(a)?.to_vec());}
+   else{let (runs,_,size,_,_)=nonresident_runs(a,volume_clusters)?;list_runs=Some((runs,size));}
+  }else if kind==0x80{
+   if a[8]==0{
+    let v=resident_value(a)?;
+    data=Some(DataAttr{resident:Some(v.to_vec()),runs:Vec::new(),size:v.len() as u64,initialized:v.len() as u64,start_vcn:0,flags:u16le(a,12)});
+   }else{
+    let (runs,size,initialized,start,flags)=nonresident_runs(a,volume_clusters)?;
+    data=Some(DataAttr{resident:None,runs,size,initialized,start_vcn:start,flags});
+   }
+  }
+ }
+ Some((data,list_res,list_runs))
+}
+
+/// Parse an extension MFT record that belongs to `base_record`.
+pub fn extension_data(b:&[u8],base_record:u64,volume_clusters:u64)->Option<DataAttr>{
+ if b.len()<48||u64le(b,32)&0xffff_ffff_ffff!=base_record{return None;}
+ record_data(b,volume_clusters)?.0
+}
+
+pub fn merge_data(parts:&mut [DataAttr])->Option<DataAttr>{
+ if parts.is_empty(){return None;}
+ parts.sort_by_key(|p|p.start_vcn);
+ if parts[0].resident.is_some(){
+  return if parts.len()==1{Some(parts[0].clone())}else{None};
+ }
+ let size=parts.iter().map(|p|p.size).max()?;
+ let initialized=parts.iter().map(|p|p.initialized).max()?;
+ let flags=parts[0].flags;
+ let mut runs=Vec::new();
+ for part in parts.iter(){
+  if part.resident.is_some()||part.flags!=flags{return None;}
+  runs.extend(part.runs.iter().cloned());
+ }
+ Some(DataAttr{resident:None,runs,size,initialized,start_vcn:0,flags})
+}
+
+impl Clone for DataAttr{
+ fn clone(&self)->Self{Self{resident:self.resident.clone(),runs:self.runs.clone(),size:self.size,initialized:self.initialized,start_vcn:self.start_vcn,flags:self.flags}}
+}
+/// Copy unnamed $DATA bytes. Sparse runs become zeros. Compressed or encrypted streams are rejected.
+pub fn copy_data(r:&mut(impl std::io::Read+std::io::Seek),w:&mut impl std::io::Write,data:&DataAttr,cluster:u64,image_len:u64)->std::io::Result<u64>{
+ use std::io::{Error,ErrorKind,SeekFrom};
+ let bad=||Error::new(ErrorKind::InvalidData,"unsupported or incomplete NTFS data stream");
+ if data.flags&0x4001!=0||data.size>1u64<<32{return Err(bad());}
+ if let Some(v)=&data.resident{
+  if v.len() as u64!=data.size{return Err(bad());}
+  w.write_all(v)?;w.flush()?;return Ok(data.size);
+ }
+ if cluster==0||!cluster.is_power_of_two(){return Err(bad());}
+ let mut buf=[0u8;8192];let mut left=data.size;let mut written=0u64;
+ let init=data.initialized.min(data.size);
+ for run in &data.runs{
+  if left==0{break;}
+  let mut remaining=left.min(run.clusters.checked_mul(cluster).ok_or_else(bad)?);
+  left-=remaining;
+  if let Some(n)=run.lcn{
+   let off=n.checked_mul(cluster).ok_or_else(bad)?;
+   if off.checked_add(remaining).filter(|end|*end<=image_len).is_none(){return Err(bad());}
+   r.seek(SeekFrom::Start(off))?;
+  }
+  while remaining>0{
+   let count=remaining.min(buf.len() as u64) as usize;
+   if written>=init{
+    buf[..count].fill(0);
+   }else if run.lcn.is_some(){
+    let take=count.min((init-written) as usize);
+    r.read_exact(&mut buf[..take])?;
+    if take<count{buf[take..count].fill(0);}
+   }else{buf[..count].fill(0);}
+   w.write_all(&buf[..count])?;
+   remaining-=count as u64;written+=count as u64;
+  }
+ }
+ if written<data.size{
+  while written<data.size{
+   let count=((data.size-written) as usize).min(buf.len());
+   buf[..count].fill(0);w.write_all(&buf[..count])?;written+=count as u64;
+  }
+ }
+ w.flush()?;Ok(data.size)
+}
+
+#[cfg(test)]mod content_tests{
+ use super::*;
+ #[test]fn resident_copy(){
+  let data=DataAttr{resident:Some(b"xyz".to_vec()),runs:vec![],size:3,initialized:3,start_vcn:0,flags:0};
+  let mut out=Vec::new();
+  assert_eq!(copy_data(&mut std::io::Cursor::new([]),&mut out,&data,512,0).unwrap(),3);
+  assert_eq!(out,b"xyz");
+ }
+ #[test]fn list_entry(){
+  let mut b=vec![0u8;32];
+  b[0]=0x80;b[4]=32;b[16]=7;
+  assert_eq!(attribute_list(&b).unwrap()[0].record,7);
+ }
 }

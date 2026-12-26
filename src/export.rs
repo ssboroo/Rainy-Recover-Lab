@@ -6,6 +6,12 @@ pub fn run(_: File, _: &str, _: u64, _: &str, _: &mut impl Write) -> io::Result<
     Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
 }
 
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+#[allow(dead_code)]
+pub fn recovered(_: File, _: crate::fs_recover::Recovered<File>, _: &str, _: &mut impl Write) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
+}
+
 const EXPLICIT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 pub fn candidate(source: &mut (impl io::Read + io::Seek), kind: &str, offset: u64) -> io::Result<u64> {
@@ -43,7 +49,7 @@ fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-pub use win::{run,run_pinned,assembled,session};
+pub use win::{run,run_pinned,assembled,recovered,session};
 
 #[cfg(not(any(test,all(windows,target_pointer_width="64"))))]
 #[derive(Default)]
@@ -218,6 +224,62 @@ pub(crate) mod win {
         file.sync_all()?;
         writeln!(out,"session\t{path}")?;
         out.flush()
+    }
+
+    pub fn recovered(source:File,mut recovered:crate::fs_recover::Recovered<File>,drive:&str,out:&mut impl Write)->io::Result<()> {
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let src=volume(&source,false)?;
+        let dst=volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst) || disk(&src)?==disk(&dst)? {return Err(denied());}
+        if !recovered.complete {return Err(io::Error::new(io::ErrorKind::InvalidData,"partial recovery is not exported"));}
+        let name=crate::payload::safe_name(&recovered.name);
+        let path=format!(r"{dst}\Rainy-{name}");
+        let len=recovered.size;
+        publish_stream(&path,&mut recovered.payload,len)?;
+        writeln!(out,"recovered-candidate\t{path}\t{len}\tintegrity={}",recovered.integrity)
+    }
+
+    fn publish_stream(path:&str,source:&mut (impl io::Read+io::Seek),length:u64)->io::Result<()> {
+        if std::path::Path::new(path).try_exists()? {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists,"destination exists"));
+        }
+        let mut target=OpenOptions::new().access_mode(0xc0010000).share_mode(0)
+            .create_new(true).write(true).open(format!("{path}.partial"))?;
+        use io::{Read, Seek};
+        source.seek(io::SeekFrom::Start(0))?;
+        let mut left=length;
+        let mut buf=vec![0u8;65536];
+        while left>0 {
+            let n=left.min(buf.len() as u64) as usize;
+            source.read_exact(&mut buf[..n])?;
+            target.write_all(&buf[..n])?;
+            left-=n as u64;
+        }
+        target.sync_all()?;
+        source.seek(io::SeekFrom::Start(0))?;
+        target.seek(io::SeekFrom::Start(0))?;
+        let mut a=vec![0u8;65536];
+        let mut b=vec![0u8;65536];
+        let mut remaining=length;
+        while remaining>0 {
+            let n=remaining.min(a.len() as u64) as usize;
+            source.read_exact(&mut a[..n])?;
+            target.read_exact(&mut b[..n])?;
+            if a[..n]!=b[..n] {return Err(io::Error::new(io::ErrorKind::InvalidData,"output byte mismatch"));}
+            remaining-=n as u64;
+        }
+        let name: Vec<u16> = path.encode_utf16().collect();
+        let len = name.len()*2;
+        let mut info = vec![0u64; (24+len).div_ceil(8)];
+        unsafe {
+            let p = info.as_mut_ptr().cast::<u8>();
+            p.add(16).cast::<u32>().write(len as u32);
+            ptr::copy_nonoverlapping(name.as_ptr(), p.add(20).cast::<u16>(), name.len());
+            if SetFileInformationByHandle(target.as_raw_handle(), 3, p, (24+len) as u32) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
     }
 
     pub fn assembled(source:File,mut chain:crate::fragments::Chain<File>,kind:&str,map:&str,drive:&str,out:&mut impl Write)->io::Result<()> {
