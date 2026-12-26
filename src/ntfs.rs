@@ -47,6 +47,18 @@ pub fn directory_names(b:&[u8])->Option<Vec<(String,u64)>>{
  Some(parse_base_record(b, 3)?.names)
 }
 
+/// Names of a deleted base directory, after update-sequence fixup.
+pub fn deleted_directory_names(b:&[u8])->Option<Vec<(String,u64)>>{
+ Some(parse_base_record(b, 2)?.names)
+}
+
+/// `$FILE_NAME` values from any base record, including live files.
+pub fn file_names(b:&[u8])->Option<Vec<(String,u64)>>{
+ if b.len()<48||!b.starts_with(b"FILE"){return None;}
+ let flags=u16::from_le_bytes(b[22..24].try_into().ok()?) as usize;
+ parse_base_record(b, flags&3).map(|r|r.names)
+}
+
 fn parse_base_record(b:&[u8], expected_flags:usize)->Option<DeletedRecord>{
  if b.len()<48||b.len()>65536||!b.starts_with(b"FILE"){return None;}
  let u16at=|i:usize|u16::from_le_bytes(b[i..i+2].try_into().unwrap()) as usize;
@@ -437,4 +449,104 @@ pub fn copy_data(r:&mut(impl std::io::Read+std::io::Seek),w:&mut impl std::io::W
   b[0]=0x80;b[4]=32;b[16]=7;
   assert_eq!(attribute_list(&b).unwrap()[0].record,7);
  }
+}
+
+fn attr_name(a:&[u8])->Option<String>{
+ if a.len()<24{return None;}
+ let n=a[9] as usize;
+ if n==0{return Some(String::new());}
+ let off=u16le(a,10) as usize;
+ let raw=a.get(off..off.checked_add(n*2)?)?;
+ let units:Vec<u16>=raw.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).collect();
+ String::from_utf16(&units).ok()
+}
+
+/// Named `$DATA` stream such as `$J`, resident or non-resident.
+pub fn named_data(b:&[u8],name:&str,volume_clusters:u64)->Option<DataAttr>{
+ for a in walk_attrs(b)?{
+  if u32le(a,0)!=0x80{continue;}
+  if attr_name(a)?.as_str()!=name{continue;}
+  if a[8]==0{
+   let v=resident_value(a)?;
+   return Some(DataAttr{resident:Some(v.to_vec()),runs:Vec::new(),size:v.len() as u64,initialized:v.len() as u64,start_vcn:0,flags:u16le(a,12)});
+  }
+  let (runs,size,initialized,start,flags)=nonresident_runs(a,volume_clusters)?;
+  return Some(DataAttr{resident:None,runs,size,initialized,start_vcn:start,flags});
+ }
+ None
+}
+
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct UsnRecord{
+ pub major:u16,
+ pub usn:u64,
+ pub timestamp:u64,
+ pub reason:u32,
+ pub file_ref:u64,
+ pub parent_ref:u64,
+ pub name:String,
+}
+
+fn utf16_name(raw:&[u8])->Option<String>{
+ if raw.len()%2!=0||raw.len()>512{return None;}
+ let units:Vec<u16>=raw.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]])).collect();
+ String::from_utf16(&units).ok()
+}
+
+/// Parse one USN_RECORD_V2 or V3. Returns the record and its padded length.
+pub fn usn_record(b:&[u8])->Option<(UsnRecord,usize)>{
+ if b.len()<60{return None;}
+ let len=u32le(b,0) as usize;
+ if len<60||len>b.len()||len>4096{return None;}
+ let major=u16le(b,4);
+ let (file_ref,parent_ref,usn,timestamp,reason,name_len,name_off)=if major==2{
+  (u64le(b,8),u64le(b,16),u64le(b,24),u64le(b,32),u32le(b,40),u16le(b,56) as usize,u16le(b,58) as usize)
+ }else if major==3{
+  if len<76||b.len()<76{return None;}
+  (u64le(b,8),u64le(b,24),u64le(b,40),u64le(b,48),u32le(b,56),u16le(b,72) as usize,u16le(b,74) as usize)
+ }else{return None;};
+ if name_off<60||name_len==0||name_len%2!=0||name_off.checked_add(name_len)?>len{return None;}
+ let name=utf16_name(b.get(name_off..name_off+name_len)?)?;
+ let padded=(len+7)&!7;
+ Some((UsnRecord{major,usn,timestamp,reason,file_ref,parent_ref,name},padded.min(b.len())))
+}
+
+pub fn usn_reason_label(reason:u32)->String{
+ let mut parts=Vec::new();
+ if reason&0x0000_0100!=0{parts.push("create");}
+ if reason&0x0000_0200!=0{parts.push("delete");}
+ if reason&0x0000_1000!=0{parts.push("rename-old");}
+ if reason&0x0000_2000!=0{parts.push("rename-new");}
+ if reason&0x8000_0000!=0{parts.push("close");}
+ if parts.is_empty(){format!("0x{reason:08x}")}else{parts.join("|")}
+}
+
+#[cfg(test)]
+mod usn_tests{
+ use super::*;
+ fn v2(name:&str,reason:u32)->Vec<u8>{
+  let units:Vec<u16>=name.encode_utf16().collect();
+  let name_bytes=units.len()*2;
+  let len=60+name_bytes;
+  let mut b=vec![0u8;(len+7)&!7];
+  b[0..4].copy_from_slice(&(len as u32).to_le_bytes());
+  b[4]=2;
+  b[8]=7; b[16]=5;
+  b[24]=9;
+  b[40..44].copy_from_slice(&reason.to_le_bytes());
+  b[56..58].copy_from_slice(&(name_bytes as u16).to_le_bytes());
+  b[58]=60;
+  for (i,u) in units.iter().enumerate(){b[60+i*2..62+i*2].copy_from_slice(&u.to_le_bytes());}
+  b
+ }
+ #[test]fn parse_v2_delete(){
+  let raw=v2("gone.TXT",0x8000_0200);
+  let (rec,n)=usn_record(&raw).unwrap();
+  assert_eq!(rec.name,"gone.TXT");
+  assert_eq!(rec.file_ref,7);
+  assert_eq!(rec.parent_ref,5);
+  assert!(n>=60);
+  assert!(usn_reason_label(rec.reason).contains("delete"));
+ }
+ #[test]fn reject_short(){assert!(usn_record(&[0;20]).is_none());}
 }

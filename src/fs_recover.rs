@@ -1,4 +1,4 @@
-//! Recover deleted NTFS and exFAT file bytes from a volume-relative image.
+//! Recover deleted NTFS, exFAT and ext4 file bytes from a volume-relative image.
 use rainy_recover::{exfat, ntfs, partition::Window};
 use std::{
     fs::File,
@@ -232,10 +232,10 @@ fn load_exfat_bitmap(vol: &mut (impl Read + Seek), g: &exfat::Geometry, fat: &[u
 }
 
 fn find_exfat(vol: &mut (impl Read + Seek), g: &exfat::Geometry, fat: &[u8], cluster: u64) -> io::Result<exfat::DeletedFile> {
-    let mut pending = vec![(g.root, 0usize, false, None::<u64>)];
+    let mut pending = vec![(g.root, 0usize, false, None::<u64>, false)];
     let mut seen = std::collections::HashSet::new();
     let mut found = None;
-    while let Some((mut cluster_at, depth, linear, mut remaining)) = pending.pop() {
+    while let Some((mut cluster_at, depth, linear, mut remaining, unreachable)) = pending.pop() {
         let mut dir = Vec::new();
         loop {
             if !seen.insert(cluster_at) { return Err(invalid()); }
@@ -265,16 +265,15 @@ fn find_exfat(vol: &mut (impl Read + Seek), g: &exfat::Geometry, fat: &[u8], clu
             let n = dir[start + 1] as usize;
             if !(2..=18).contains(&n) || pos + n * 32 > dir.len() { continue; }
             let directory = dir[start + 4] & 16 != 0;
-            if live != directory { continue; }
             let mut set = dir[start..pos + n * 32].to_vec();
             if set.chunks_exact(32).any(|e| (e[0] & 128 != 0) != live) { continue; }
             for entry in set.chunks_exact_mut(32) { entry[0] &= 127; }
             let Some(file) = exfat::deleted_files(&set, g).pop() else { continue; };
             pos += n * 32;
-            if live {
+            if directory {
                 if pending.len() >= 8192 || depth >= 32 { return Err(invalid()); }
-                pending.push((file.first_cluster, depth + 1, file.contiguous_hint, Some(file.valid_size)));
-            } else if file.first_cluster == cluster {
+                pending.push((file.first_cluster, depth + 1, file.contiguous_hint, Some(file.valid_size.max(file.size)), unreachable || !live));
+            } else if (!live || unreachable) && file.first_cluster == cluster {
                 if found.is_some() { return Err(invalid()); }
                 found = Some(file);
             }
@@ -311,6 +310,40 @@ pub fn exfat(file: File, origin: u64, volume_len: u64, first_cluster: u64) -> io
     if !complete { return Err(invalid()); }
     let payload = extents_payload(file, parts)?;
     Ok(Recovered { fs: "exFAT", name: deleted.name, size: deleted.size, integrity, complete, payload })
+}
+
+pub fn ext4(file: File, origin: u64, volume_len: u64, inode: u64) -> io::Result<Recovered<File>> {
+    let mut vol = Window::new(file.try_clone()?, origin, volume_len)?;
+    let (g, info, mapped, name, integrity) = crate::ext4_index::load_deleted(&mut vol, volume_len, inode)?;
+    if info.size == 0 {
+        return Ok(Recovered {
+            fs: "ext4", name, size: 0, integrity, complete: true,
+            payload: crate::payload::Payload::resident(Vec::new()),
+        });
+    }
+    let mut parts = Vec::new();
+    let mut left = info.size;
+    let mut logical = 0u64;
+    for block in &mapped {
+        if left == 0 { break; }
+        if block.logical != logical { return Err(invalid()); }
+        let take = left.min(g.block_size);
+        let start = if block.unwritten {
+            None
+        } else if let Some(phys) = block.physical {
+            let vol_off = phys.checked_mul(g.block_size).ok_or_else(invalid)?;
+            if vol_off.checked_add(take).filter(|end| *end <= volume_len).is_none() { return Err(invalid()); }
+            Some(origin.checked_add(vol_off).ok_or_else(invalid)?)
+        } else {
+            None
+        };
+        parts.push((start, take));
+        left -= take;
+        logical += 1;
+    }
+    if left > 0 { return Err(invalid()); }
+    let payload = extents_payload(file, parts)?;
+    Ok(Recovered { fs: "ext4", name, size: info.size, integrity, complete: payload.len() == info.size, payload })
 }
 
 pub fn check(mut recovered: Recovered<File>, out: &mut impl Write) -> io::Result<()> {

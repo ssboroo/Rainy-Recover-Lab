@@ -11,6 +11,8 @@ mod fat_index;
 mod volume_index;
 mod payload;
 mod fs_recover;
+mod ext4_index;
+mod ntfs_journal;
 use rainy_recover::{jpeg_carve, pdf_repair, png_carve, png_repair, preview, riff, sqlite_repair, video_repair, zip_carve};
 
 mod validate;
@@ -686,7 +688,7 @@ fn main() -> io::Result<()> {
     let mut open = File::options();
     open.read(true);
     #[cfg(windows)]
-    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..))) {
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::Ext4Recover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..))) {
         use std::os::windows::fs::OpenOptionsExt;
         open.share_mode(1); // deny concurrent write/delete during verification and copy
     }

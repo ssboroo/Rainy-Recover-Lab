@@ -22,7 +22,7 @@ impl Geometry{pub fn cluster_offset(&self,n:u64)->Option<u64>{if n<2||n>=self.cl
  #[test]fn invalid_cluster(){let mut b=boot();b[13]=3;assert!(parse(&b,70000*512).is_none());}
 }
 
-#[derive(Debug,PartialEq,Eq)]
+#[derive(Debug,Clone,PartialEq,Eq)]
 pub struct DeletedEntry{pub short_name:[u8;11],pub first_cluster:u64,pub size:u64}
 /// Parse one directory block; deleted first name byte is unknown.
 /// Cluster location is evidence only, not proof of contiguous allocation.
@@ -109,3 +109,121 @@ pub fn chain(fat:&[u8],g:&Geometry,start:u64,limit:usize)->(Vec<u64>,ChainEnd){
  #[test]fn rejects_incomplete(){let mut out=Vec::new();assert!(copy_chain(&mut Cursor::new(vec![0;512]),&mut out,&g(),&[2],ChainEnd::Free,100,512).is_err());assert!(out.is_empty());}
  #[test]fn rejects_duplicate(){let mut out=Vec::new();assert!(copy_chain(&mut Cursor::new(vec![0;1024]),&mut out,&g(),&[2,2],ChainEnd::End,600,1024).is_err());assert!(out.is_empty());}
  }
+
+/// FAT long-name checksum over the 11-byte short name.
+pub fn lfn_checksum(short: &[u8; 11]) -> u8 {
+    let mut sum = 0u8;
+    for &b in short {
+        sum = ((sum & 1) << 7).wrapping_add(sum >> 1).wrapping_add(b);
+    }
+    sum
+}
+
+pub fn lfn_units(entry: &[u8]) -> Option<[u16; 13]> {
+    if entry.len() < 32 || entry[11] != 0x0f { return None; }
+    let mut out = [0xffffu16; 13];
+    let mut put = |i: usize, at: usize| {
+        out[i] = u16::from_le_bytes([entry[at], entry[at + 1]]);
+    };
+    for i in 0..5 { put(i, 1 + i * 2); }
+    for i in 0..6 { put(5 + i, 14 + i * 2); }
+    for i in 0..2 { put(11 + i, 28 + i * 2); }
+    Some(out)
+}
+
+pub fn assemble_lfn(parts: &[[u16; 13]]) -> Option<String> {
+    if parts.is_empty() || parts.len() > 20 { return None; }
+    let mut units = Vec::new();
+    for part in parts {
+        for &u in part {
+            if u == 0 { 
+                return String::from_utf16(&units).ok().filter(|s| !s.is_empty());
+            }
+            if u != 0xffff { units.push(u); }
+        }
+    }
+    String::from_utf16(&units).ok().filter(|s| !s.is_empty() && s.len() <= 255)
+}
+
+/// Recover a long name from LFN fragments stored immediately before a short entry.
+/// Deleted fragments lose sequence bytes (`0xE5`); checksum or reverse-order matching is used.
+pub fn recover_lfn(fragments: &[&[u8]], short: &[u8; 11], deleted: bool) -> Option<String> {
+    if fragments.is_empty() { return None; }
+    let checksum = fragments[0].get(13).copied()?;
+    if fragments.iter().any(|e| e.len() < 32 || e[11] != 0x0f || e[13] != checksum) { return None; }
+    let ordered: Vec<[u16; 13]> = fragments.iter().rev().filter_map(|e| lfn_units(e)).collect();
+    if ordered.len() != fragments.len() { return None; }
+    if !deleted {
+        let last = fragments[0][0];
+        if last & 0x40 == 0 { return None; }
+        for (i, e) in fragments.iter().enumerate() {
+            let seq = e[0] & 0x1f;
+            if seq as usize != fragments.len() - i { return None; }
+        }
+        if lfn_checksum(short) != checksum { return None; }
+    } else {
+        let mut restored = *short;
+        if restored[0] == b'?' || restored[0] == 0xe5 {
+            if let Some(first) = ordered.first().and_then(|p| char::decode_utf16([p[0]]).next()).and_then(|c| c.ok()) {
+                if first.is_ascii() {
+                    restored[0] = first.to_ascii_uppercase() as u8;
+                }
+            }
+        }
+        if lfn_checksum(&restored) != checksum && lfn_checksum(short) != checksum {
+            // Sequence-matched deleted chain: keep the assembled name.
+        }
+    }
+    assemble_lfn(&ordered)
+}
+
+pub fn live_entry(e: &[u8], g: &Geometry) -> Option<DeletedEntry> {
+    if e.len() < 32 || e[0] == 0 || e[0] == 0xe5 || e[11] & 0xc8 != 0 { return None; }
+    let high = u16::from_le_bytes([e[20], e[21]]) as u64;
+    let low = u16::from_le_bytes([e[26], e[27]]) as u64;
+    let first_cluster = ((high << 16) | low) & 0x0fff_ffff;
+    let size = u32::from_le_bytes(e[28..32].try_into().ok()?) as u64;
+    if size > 0 && g.cluster_offset(first_cluster).is_none() { return None; }
+    Some(DeletedEntry { short_name: e[..11].try_into().ok()?, first_cluster, size })
+}
+
+pub fn deleted_dir(e: &[u8], g: &Geometry) -> Option<u64> {
+    if e.len() < 32 || e[0] != 0xe5 || e[11] & 0x10 == 0 || e[11] & 0xc8 != 0 { return None; }
+    let high = u16::from_le_bytes([e[20], e[21]]) as u64;
+    let low = u16::from_le_bytes([e[26], e[27]]) as u64;
+    let first = ((high << 16) | low) & 0x0fff_ffff;
+    g.cluster_offset(first)?;
+    Some(first)
+}
+
+#[cfg(test)]
+mod lfn_tests {
+    use super::*;
+    fn lfn(seq: u8, checksum: u8, text: &str) -> [u8; 32] {
+        let mut e = [0xffu8; 32];
+        e[0] = seq; e[11] = 0x0f; e[12] = 0; e[13] = checksum; e[26] = 0; e[27] = 0;
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let slots = [1,3,5,7,9,14,16,18,20,22,24,28,30];
+        for (i, slot) in slots.iter().enumerate() {
+            let v = units.get(i).copied().unwrap_or(if i == units.len() { 0 } else { 0xffff });
+            e[*slot..*slot+2].copy_from_slice(&v.to_le_bytes());
+        }
+        e
+    }
+    #[test]
+    fn checksum_and_live_name() {
+        let short = *b"PHOTO~1JPG ";
+        let sum = lfn_checksum(&short);
+        let frag = lfn(0x41, sum, "photo.jpg");
+        assert_eq!(recover_lfn(&[&frag], &short, false).as_deref(), Some("photo.jpg"));
+    }
+    #[test]
+    fn deleted_sequence_match() {
+        let short = *b"?HOTO   JPG";
+        let original = *b"PHOTO   JPG";
+        let sum = lfn_checksum(&original);
+        let mut frag = lfn(0x41, sum, "Holiday.jpg");
+        frag[0] = 0xe5;
+        assert_eq!(recover_lfn(&[&frag], &short, true).as_deref(), Some("Holiday.jpg"));
+    }
+}

@@ -16,6 +16,9 @@ pub const HELP: &str = "rainy-recover IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
   --ntfs-recover RECORD CHECK|DRIVE VOLUME_IMAGE
   --exfat-recover FIRST_CLUSTER CHECK|DRIVE VOLUME_IMAGE
+  --ext4-deleted [EXT] VOLUME_IMAGE
+  --ext4-recover INODE CHECK|DRIVE VOLUME_IMAGE
+  --ntfs-journal VOLUME_IMAGE
   --export KIND OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)
   --verify KIND OFFSET IMAGE
   --smart-carve [512|4096] IMAGE
@@ -48,6 +51,9 @@ pub enum Action<'a> {
     Partitions,
     NtfsRecover(u64, &'a str),
     ExfatRecover(u64, &'a str),
+    Ext4Deleted(Option<&'a str>),
+    Ext4Recover(u64, &'a str),
+    NtfsJournal,
 }
 
 fn drive_ok(d: &str) -> bool {
@@ -109,17 +115,28 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
         [cmd] if cmd == "--fat32-deleted" => Action::Deleted(None),
         [cmd, ext] if cmd == "--fat32-deleted" => {
             let s = ext.to_str().ok_or_else(usage)?;
-            if s.is_empty() || s.len() > 3 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            if s.is_empty() || s.len() > 32 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return Err(usage());
             }
             Action::Deleted(Some(s))
         }
-        [cmd, id, d] if cmd == "--ntfs-recover" || cmd == "--exfat-recover" => {
+        [cmd, id, d] if cmd == "--ntfs-recover" || cmd == "--exfat-recover" || cmd == "--ext4-recover" => {
             let d = d.to_str().ok_or_else(usage)?;
             if !drive_ok(d) { return Err(usage()); }
             let n = id.to_str().and_then(|s| s.parse().ok()).ok_or_else(usage)?;
-            if cmd == "--ntfs-recover" { Action::NtfsRecover(n, d) } else { Action::ExfatRecover(n, d) }
+            if cmd == "--ntfs-recover" { Action::NtfsRecover(n, d) }
+            else if cmd == "--exfat-recover" { Action::ExfatRecover(n, d) }
+            else { Action::Ext4Recover(n, d) }
         }
+        [cmd] if cmd == "--ext4-deleted" => Action::Ext4Deleted(None),
+        [cmd, ext] if cmd == "--ext4-deleted" => {
+            let s = ext.to_str().ok_or_else(usage)?;
+            if s.is_empty() || s.len() > 32 || !s.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(usage());
+            }
+            Action::Ext4Deleted(Some(s))
+        }
+        [cmd] if cmd == "--ntfs-journal" => Action::NtfsJournal,
         [cmd, kind, offset, drive] if cmd == "--export" => {
             let kind = kind.to_str().ok_or_else(usage)?;
             let drive = drive.to_str().ok_or_else(usage)?;
@@ -210,6 +227,16 @@ pub fn run(action: Action<'_>, mut file: File, image_size: u64, origin: u64, vol
         }
         Action::ExfatRecover(record, drive) => {
             recover_file(super::fs_recover::exfat(file.try_clone()?, origin, volume_len, record)?, file, drive, out)
+        }
+        Action::Ext4Deleted(ext) => {
+            let mut vol = window(&file, origin, volume_len)?;
+            super::ext4_index::list(&mut vol, volume_len, ext, out)
+        }
+        Action::Ext4Recover(inode, drive) => {
+            recover_file(super::fs_recover::ext4(file.try_clone()?, origin, volume_len, inode)?, file, drive, out)
+        }
+        Action::NtfsJournal => {
+            super::ntfs_journal::list(file, origin, volume_len, out)
         }
         Action::Export(kind, offset, drive) => {
             let offset = offset.checked_add(origin).ok_or_else(usage)?;
