@@ -1,5 +1,5 @@
 //! Sequential read-only media scan. A gap terminates a signature stream.
-use std::{fs::File, io::{self, Read, Seek, SeekFrom, Write}};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "expected logical sector size 512 or 4096")
@@ -125,7 +125,7 @@ impl<R: Read+Seek> Read for Progress<'_,R> {
     }
 }
 
-pub fn image(file: File,size:u64,sector:usize,out:&mut impl Write)->io::Result<()> {
+pub fn image(file: impl Read+Seek,size:u64,sector:usize,out:&mut impl Write)->io::Result<()> {
     scan(file,size,sector,out)
 }
 
@@ -137,7 +137,7 @@ pub fn info(_: u32) -> io::Result<()> {
 #[cfg(windows)]
 mod physical {
     use super::*;
-    use std::{ffi::c_void,fs::OpenOptions,os::windows::{fs::OpenOptionsExt,io::AsRawHandle}};
+    use std::{ffi::c_void,fs::{File,OpenOptions},os::windows::{fs::OpenOptionsExt,io::AsRawHandle}};
     #[link(name="kernel32")]
     extern "system" {
         fn DeviceIoControl(h:*mut c_void, code:u32, input:*const u8, len:u32,

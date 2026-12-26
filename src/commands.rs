@@ -1,8 +1,11 @@
+use crate::source::BlockSource;
 use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, partition, recovery};
-use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
+use std::{ffi::OsString, io::{self, Read, Write}};
 
 pub const HELP: &str = "rainy-recover IMAGE
+  --list-disks
   --disk-info NUMBER (Windows metadata only)
+  --image-disk SOURCE DEST_IMAGE [--mapfile PATH] [--sector 512|4096]
   --scan-resilient 512|4096 IMAGE
   --fat-chain ENTRY_OFFSET CHECK|DRIVE VOLUME_IMAGE\n  --fragments KIND OFFSET:LENGTH,OFFSET:LENGTH CHECK|DRIVE IMAGE\n  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
   --scan-large IMAGE
@@ -27,6 +30,8 @@ pub const HELP: &str = "rainy-recover IMAGE
   --identify CATALOG FILE
   --identify-external ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
   --identify-hybrid CATALOG ABSOLUTE_SF_PATH ABSOLUTE_SIGNATURE_PATH FILE
+IMAGE may be a regular .img/.raw/.dd file or a read-only physical path
+(\\\\.\\PhysicalDriveN, \\\\.\\X:, PhysicalDriveN, --disk N, /dev/...).
 Scan budget: 16 MiB per hit. Explicit verify/export: 4 GiB per candidate.\nOffsets and lengths are decimal bytes. Verify reads to a sink without exporting.";
 
 pub fn usage() -> io::Error {
@@ -140,7 +145,7 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
     }))
 }
 
-fn window(file: &File, origin: u64, volume_len: u64) -> io::Result<partition::Window<File>> {
+fn window(file: &BlockSource, origin: u64, volume_len: u64) -> io::Result<partition::Window<BlockSource>> {
     partition::Window::new(file.try_clone()?, origin, volume_len)
 }
 
@@ -155,7 +160,7 @@ fn shift_map(map: &str, origin: u64) -> io::Result<String> {
     Ok(parts.join(","))
 }
 
-pub fn run(action: Action<'_>, mut file: File, image_size: u64, origin: u64, volume_len: u64, out: &mut impl Write) -> io::Result<()> {
+pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u64, volume_len: u64, out: &mut impl Write) -> io::Result<()> {
     match action {
         Action::Partitions => partition::list(&mut file, image_size, out),
         Action::Resilient(sector) => {
@@ -221,7 +226,7 @@ pub fn run(action: Action<'_>, mut file: File, image_size: u64, origin: u64, vol
     }
 }
 
-fn recover_file(recovered: super::fs_recover::Recovered<File>, file: File, drive: &str, out: &mut impl Write) -> io::Result<()> {
+fn recover_file(recovered: super::fs_recover::Recovered<BlockSource>, file: BlockSource, drive: &str, out: &mut impl Write) -> io::Result<()> {
             if drive == "CHECK" { return super::fs_recover::check(recovered, out); }
             #[cfg(all(windows,target_pointer_width="64"))]
             return super::export::recovered(file, recovered, drive, out);
@@ -232,7 +237,7 @@ fn recover_file(recovered: super::fs_recover::Recovered<File>, file: File, drive
             }
 }
 
-fn smart_carve(mut file: File, image_size: u64, origin: u64, volume_len: u64, cluster: u64, out: &mut impl Write) -> io::Result<()> {
+fn smart_carve(mut file: BlockSource, image_size: u64, origin: u64, volume_len: u64, cluster: u64, out: &mut impl Write) -> io::Result<()> {
     let mut window = window(&file, origin, volume_len)?;
     let mut hits = Vec::new();
     super::scan(&mut window, |offset, kind| {
@@ -258,7 +263,7 @@ fn smart_carve(mut file: File, image_size: u64, origin: u64, volume_len: u64, cl
     Ok(())
 }
 
-fn reassemble_one(mut file: File, image_size: u64, origin: u64, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
+fn reassemble_one(mut file: BlockSource, image_size: u64, origin: u64, kind: &str, offset: u64, drive: &str, out: &mut impl Write) -> io::Result<()> {
     let start = offset.checked_add(origin).ok_or_else(usage)?;
     let found = rainy_recover::reassemble::reassemble(&mut file, image_size, kind, start, 512)
         .or_else(|_| rainy_recover::reassemble::reassemble(&mut file, image_size, kind, start, 4096))?;
@@ -284,7 +289,7 @@ fn reassemble_one(mut file: File, image_size: u64, origin: u64, kind: &str, offs
     }
 }
 
-fn verify(mut file: File, image_size: u64, origin: u64, kind: &str, offset: u64, out: &mut impl Write) -> io::Result<()> {
+fn verify(mut file: BlockSource, image_size: u64, origin: u64, kind: &str, offset: u64, out: &mut impl Write) -> io::Result<()> {
             let offset = offset.checked_add(origin).ok_or_else(usage)?;
             let length = super::export::candidate(&mut file, kind, offset)?;
             let invalid = |e: catalog::Error| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"));

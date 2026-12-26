@@ -11,10 +11,14 @@ mod fat_index;
 mod volume_index;
 mod payload;
 mod fs_recover;
+mod source;
+mod disks;
+mod imaging;
 use rainy_recover::{jpeg_carve, pdf_repair, png_carve, png_repair, preview, riff, sqlite_repair, video_repair, zip_carve};
 
 mod validate;
 
+use source::BlockSource;
 use std::{env, fs::File, io::{self, Read, Write, Seek, SeekFrom, BufReader}, path::Path};
 
 const SIGS: &[(&str, &[u8])] = &[
@@ -490,9 +494,8 @@ fn diagnose_file(kind: &str, path: &Path) -> io::Result<()> {
 }
 
 fn image_info(path:&Path,offset:u64,length:u64)->io::Result<()> {
-    if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
-    let mut file=File::open(path)?;
-    let size=file.metadata()?.len();
+    let mut file=BlockSource::open(path,false)?;
+    let size=file.len();
     let p=preview::read_range(&mut file,size,offset,length,65536)?;
     let b=&p.bytes;
     let info=if b.len()>=33 && b.starts_with(b"\x89PNG\r\n\x1a\n") && b[8..12]==[0,0,0,13] && &b[12..16]==b"IHDR" {
@@ -514,9 +517,8 @@ fn image_info(path:&Path,offset:u64,length:u64)->io::Result<()> {
 }
 
 fn preview_file(path:&Path,offset:u64,length:u64,text_mode:bool)->io::Result<()> {
-    if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image required"));}
-    let mut file=File::open(path)?;
-    let size=file.metadata()?.len();
+    let mut file=BlockSource::open(path,false)?;
+    let size=file.len();
     let p=preview::read_range(&mut file,size,offset,length,4096)?;
     if text_mode {
         println!("{}",preview::safe_text(&p).chars().map(|c|if matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {'\u{fffd}'} else {c}).collect::<String>());
@@ -552,7 +554,7 @@ fn split_volume(options: &[std::ffi::OsString]) -> io::Result<(VolumeSpec, &[std
     }
 }
 
-fn resolve_volume(file: &mut File, size: u64, spec: VolumeSpec) -> io::Result<(u64, u64)> {
+fn resolve_volume(file: &mut BlockSource, size: u64, spec: VolumeSpec) -> io::Result<(u64, u64)> {
     match spec {
         VolumeSpec::Whole => Ok((0, size)),
         VolumeSpec::Window(start, len) => {
@@ -610,9 +612,8 @@ fn main() -> io::Result<()> {
         if let Some(image)=image {
             let offset=second.to_str().and_then(|s|s.parse::<u64>().ok()).ok_or_else(bad)?;
             let path=Path::new(&image);
-            if !path.is_file(){return Err(io::Error::new(io::ErrorKind::InvalidInput,"regular image file required"));}
-            let mut file=File::open(path)?;
-            let size=file.metadata()?.len();
+            let mut file=BlockSource::open(path,false)?;
+            let size=file.len();
             if offset>=size {return Err(bad());}
             let limit=(size-offset).min(32*1024*1024);
             file.seek(SeekFrom::Start(offset))?;
@@ -622,7 +623,7 @@ fn main() -> io::Result<()> {
             println!("repair\t{}\t{}\t{}\t{}\t{}\t{}",report.kind,report.status,report.original_bytes,report.repaired_bytes,report.sha256,report.diagnostics);
             if dest=="CHECK" {return Ok(());}
             #[cfg(all(windows,target_pointer_width="64"))]
-            return export::repaired_bytes(file,kind,report.bytes,dest,&mut io::stdout().lock());
+            return export::repaired_bytes(file.as_file().try_clone()?,kind,report.bytes,dest,&mut io::stdout().lock());
             #[cfg(not(all(windows,target_pointer_width="64")))]
             return Err(io::Error::new(io::ErrorKind::Unsupported,"repair export requires Windows x64 volume checks"));
         }
@@ -667,32 +668,43 @@ fn main() -> io::Result<()> {
         for id in identify_catalog(&b,&tail,&rules){println!("candidate\\t{id}");}
         return Ok(());
     }
-    let rest: Vec<_> = args.collect();
+    let mut rest: Vec<_> = args.collect();
     if matches!(rest.as_slice(), [arg] if arg == "--help") {
         println!("{}", commands::HELP);
         return Ok(());
+    }
+    if matches!(rest.as_slice(), [arg] if arg == "--list-disks") {
+        return disks::list(&mut io::stdout().lock());
+    }
+    if rest.first().is_some_and(|arg| arg == "--image-disk") {
+        let plan = imaging::parse_args(&rest[1..])?;
+        return imaging::run(plan, &mut io::stdout().lock());
     }
     if let [cmd, id] = rest.as_slice() {
         if cmd == "--disk-info" {
             return media::info(id.to_str().and_then(|s|s.parse().ok()).ok_or_else(commands::usage)?);
         }
     }
-    let (path, options) = rest.split_last().ok_or_else(commands::usage)?;
+    let disk_source = if let Some(i) = rest.iter().position(|a| a == "--disk") {
+        let n = rest.get(i+1).and_then(|s| s.to_str()).and_then(|s| s.parse().ok()).ok_or_else(commands::usage)?;
+        rest.drain(i..=i+1);
+        Some(source::disk_shorthand(n).open_path)
+    } else { None };
+    let owned_path;
+    let (path, options) = if let Some(p) = disk_source.as_ref() {
+        owned_path = std::ffi::OsString::from(p);
+        (&owned_path, rest.as_slice())
+    } else {
+        rest.split_last().ok_or_else(commands::usage)?
+    };
     let (origin_spec, options) = split_volume(options)?;
     let large = large_scan::parse(options)?;
     let action = if large.is_none() { commands::parse(options)? } else { None };
     let p = Path::new(path);
-    if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
-    let mut open = File::options();
-    open.read(true);
-    #[cfg(windows)]
-    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..))) {
-        use std::os::windows::fs::OpenOptionsExt;
-        open.share_mode(1); // deny concurrent write/delete during verification and copy
-    }
-    let mut f = open.open(p)?;
-    if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
-    let size = f.metadata()?.len();
+    let exclusive = large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..)));
+    let class = source::classify_path(&p.to_string_lossy());
+    let mut f = BlockSource::open_classified(p.to_path_buf(), class, exclusive)?;
+    let size = f.len();
     let (origin, volume_len) = resolve_volume(&mut f, size, origin_spec)?;
     if let Some(plan) = large {
         let plan = match plan {
@@ -704,7 +716,7 @@ fn main() -> io::Result<()> {
     if let Some(action) = action {
         return commands::run(action, f, size, origin, volume_len, &mut io::stdout().lock());
     }
-    let mut verifier = BufReader::new(File::open(p)?);
+    let mut verifier = BufReader::new(f.try_clone()?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
     let output = std::sync::Mutex::new(io::BufWriter::new(io::stdout()));
     std::thread::scope(|scope| -> io::Result<()> {
