@@ -63,29 +63,30 @@ Get-ChildItem $Output -File -Recurse |
 
 $zip = 'RainyRecoverLab-win-x64-portable.zip'
 if (Test-Path $zip) { Remove-Item $zip -Force }
+$files = @('RainyRecoverLab-Portable.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'START-MN.txt')
 $zipStage = Join-Path $env:TEMP ('rainy-zip-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $zipStage | Out-Null
-Copy-Item $gui (Join-Path $zipStage 'RainyRecoverLab-Portable.exe')
-Copy-Item LICENSE (Join-Path $zipStage 'LICENSE')
-Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip -Force
-Remove-Item $zipStage -Recurse -Force
-$zipHash = (Get-FileHash $zip).Hash
+try {
+    # The internal manifest describes just the payload. Only the external
+    # manifest can contain the checksum of the finished archive.
+    $entries = foreach ($name in $files) {
+        $original = Join-Path $Output $name
+        Copy-Item -LiteralPath $original -Destination $zipStage
+        (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash + '  ' + $name
+    }
+    $entries | Set-Content (Join-Path $zipStage 'SHA256SUMS.txt') -Encoding ascii
+    Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip -Force
+    $check = Join-Path $zipStage 'check'
+    Expand-Archive -LiteralPath $zip -DestinationPath $check
+    foreach ($name in ($files + 'SHA256SUMS.txt')) {
+        $inZip = (Get-FileHash -LiteralPath (Join-Path $check $name)).Hash
+        $expected = (Get-FileHash -LiteralPath (Join-Path $zipStage $name)).Hash
+        if ($expected -ne $inZip) { throw "Archive content mismatch for $name" }
+    }
+} finally {
+    Remove-Item -LiteralPath $zipStage -Recurse -Force
+}
 $exeHash = (Get-FileHash $published).Hash
-@(
-    "$exeHash  RainyRecoverLab-Portable.exe"
-    "$zipHash  $zip"
-    Get-Content (Join-Path $Output 'SHA256SUMS.txt')
-) | Set-Content SHA256SUMS.txt -Encoding ascii
-Copy-Item SHA256SUMS.txt (Join-Path $zipStage 'SHA256SUMS.txt') -ErrorAction SilentlyContinue
-# Refresh zip so it contains the single exe, LICENSE, and SHA256SUMS.txt
-if (Test-Path $zip) { Remove-Item $zip -Force }
-$zipStage = Join-Path $env:TEMP ('rainy-zip-' + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $zipStage | Out-Null
-Copy-Item $gui (Join-Path $zipStage 'RainyRecoverLab-Portable.exe')
-Copy-Item LICENSE (Join-Path $zipStage 'LICENSE')
-Copy-Item SHA256SUMS.txt (Join-Path $zipStage 'SHA256SUMS.txt')
-Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip -Force
-Remove-Item $zipStage -Recurse -Force
 $zipHash = (Get-FileHash $zip).Hash
 @(
     "$exeHash  RainyRecoverLab-Portable.exe"

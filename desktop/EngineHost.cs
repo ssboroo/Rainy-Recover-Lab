@@ -8,6 +8,8 @@ static class EngineHost
 {
     public static string ExePath { get; private set; } = "";
     static string? extractDir;
+    static bool createdEngine;
+    static FileStream? engineLock;
 
     public static int Prepare(string[] args, out string error)
     {
@@ -16,10 +18,8 @@ static class EngineHost
         {
             string? overridePath = EngineOverride(args);
             Stream? stream = null;
-            string? sourcePath = null;
             if (!string.IsNullOrWhiteSpace(overridePath))
             {
-                sourcePath = overridePath;
                 stream = File.Open(overridePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             }
             else
@@ -30,7 +30,6 @@ static class EngineHost
                     var beside = Path.Combine(AppContext.BaseDirectory, "rainy-recover.exe");
                     if (File.Exists(beside))
                     {
-                        sourcePath = beside;
                         stream = File.Open(beside, FileMode.Open, FileAccess.Read, FileShare.Read);
                     }
                 }
@@ -57,15 +56,24 @@ static class EngineHost
                     error = "Хөдөлгүүр таарахгүй байна. RainyRecoverLab-Portable.exe файлыг албан ёсны багцаас дахин авна уу.";
                     return 23;
                 }
-                if (sourcePath != null && overridePath != null)
-                {
-                    ExePath = Path.GetFullPath(sourcePath);
-                    return 0;
-                }
-                extractDir = Path.Combine(Path.GetTempPath(), "RainyRecoverLab", $"run-{Environment.ProcessId}");
+                // Run only the verified bytes, even when given a separate engine path.
+                var root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "RainyRecoverLab"));
+                if ((root.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Хөдөлгүүрийн түр хавтас холбоос байж болохгүй.");
+                extractDir = Path.Combine(root.FullName, $"run-{Guid.NewGuid():N}");
                 Directory.CreateDirectory(extractDir);
                 ExePath = Path.Combine(extractDir, "rainy-recover.exe");
-                File.WriteAllBytes(ExePath, bytes);
+                using (var output = new FileStream(ExePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    createdEngine = true;
+                    output.Write(bytes);
+                }
+                engineLock = new FileStream(ExePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!Convert.ToHexString(SHA256.HashData(engineLock)).Equals(actual, StringComparison.Ordinal))
+                {
+                    error = "Дискэнд задалсан хөдөлгүүрийн өгөгдөл таарахгүй байна.";
+                    return 23;
+                }
                 return 0;
             }
         }
@@ -81,8 +89,13 @@ static class EngineHost
         if (string.IsNullOrEmpty(extractDir)) return;
         try
         {
+            engineLock?.Dispose();
+            engineLock = null;
+            if (createdEngine) File.Delete(ExePath);
+            createdEngine = false;
+            // Do not recursively delete anything another process may have created.
             if (Directory.Exists(extractDir))
-                Directory.Delete(extractDir, true);
+                Directory.Delete(extractDir, false);
             var root = Path.Combine(Path.GetTempPath(), "RainyRecoverLab");
             if (Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any())
                 Directory.Delete(root, false);

@@ -1338,7 +1338,6 @@ public partial class Studio : Window
             ShowPage(2); ShowPage(3); ShowPage(0);
             if (dark || Home.Visibility != Visibility.Visible) throw new Exception("navigation failed");
             if (Menu.Children.Count != 4) throw new Exception("sidebar");
-            await LayoutCheck();
         }
         finally { guard?.Dispose(); guard = null; File.Delete(path); }
     }

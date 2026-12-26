@@ -223,6 +223,7 @@ pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'stati
     let d=fat32::deleted_entries(&raw,&g).pop().ok_or_else(invalid)?;
     let kind=match display(&d.short_name[8..]).to_ascii_uppercase().as_str(){
         "JPG"|"JPE"=>"JPEG","PNG"=>"PNG","ZIP"=>"ZIP","WAV"=>"WAV","AVI"=>"AVI",
+        "PDF"=>"PDF","BMP"=>"BMP","GIF"=>"GIF","MP4"=>"MP4","MOV"=>"MOV",
         _=>return Err(invalid())
     };
     let flags=u16::from_le_bytes([boot[40],boot[41]]);
@@ -252,6 +253,10 @@ pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'stati
         }
         at=link.ok_or_else(invalid)?;
     }
-    if parts.len()<2 || at<0x0fff_fff8 {return Err(invalid());}
+    // Deletion can clear both FAT copies. Only a single cluster has
+    // unambiguous placement in that case. Never guess the next cluster.
+    if parts.is_empty() || (at < 0x0fff_fff8 && !(parts.len() == 1 && at == 0)) {
+        return Err(invalid());
+    }
     Ok((kind,parts.join(",")))
 }

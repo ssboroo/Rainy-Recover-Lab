@@ -195,6 +195,29 @@ fn fragmented_fat32_image() {
         for i in 0..2 {link(i,8,n);}
         assert!(!run().status.success());
     }
+    // A one-cluster file can survive deletion with both links cleared.
+    // Check exact file length, conflicting table copies and live links.
+    let write_single = |length: u32| {
+        let mut out = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        out.seek(SeekFrom::Start(root + 28)).unwrap();
+        out.write_all(&length.to_le_bytes()).unwrap();
+        out.seek(SeekFrom::Start(root + 6 * 512)).unwrap();
+        out.write_all(&jpeg[..26]).unwrap();
+        out.write_all(&[42, 255, 217]).unwrap();
+    };
+    write_single(29);
+    for i in 0..2 { link(i, 8, 0); }
+    let one = run();
+    assert!(one.status.success(), "{one:?}");
+    assert!(String::from_utf8(one.stdout).unwrap().contains("assembled\tJPEG\t29"));
+    link(1, 8, 3);
+    assert!(!run().status.success());
+    link(0, 8, 3);
+    assert!(!run().status.success());
+    for i in 0..2 { link(i, 8, 0x0fffffff); }
+    assert!(run().status.success());
+    write_single(30);
+    assert!(!run().status.success());
     fs::remove_file(path).unwrap();
 }
 

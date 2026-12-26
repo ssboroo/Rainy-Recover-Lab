@@ -220,7 +220,8 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
             let mut vol = window(&file, origin, volume_len)?;
             let (kind,map)=super::fat_index::chain(&mut vol, volume_len, entry)?;
             let map = shift_map(&map, origin)?;
-            run(Action::Fragments(kind,&map,drive),file,image_size,0,image_size,out)
+            let chain = super::fragments::Chain::from_fat(file.try_clone()?, image_size, &map)?;
+            check_or_export_parts(file, chain, kind, &map, drive, out)
         }
         Action::SmartCarve(cluster) => {
             super::maybe_progress("smart-carve", volume_len);
@@ -232,14 +233,8 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
             reassemble_one(file, image_size, origin, kind, offset, drive, out)
         }
         Action::Fragments(kind,map,drive)=>{
-            let mut chain=super::fragments::Chain::new(file.try_clone()?,image_size,map)?;
-            let n=super::export::candidate(&mut chain,kind,0)?;
-            if n!=chain.len {return Err(io::Error::new(io::ErrorKind::InvalidData,"fragment length mismatch"));}
-            if drive=="CHECK" {return writeln!(out,"assembled\t{kind}\t{n}");}
-            #[cfg(all(windows,target_pointer_width="64"))]
-            return super::export::assembled(file,chain,kind,map,drive,out);
-            #[cfg(not(all(windows,target_pointer_width="64")))]
-            return Err(io::ErrorKind::Unsupported.into());
+            let chain = super::fragments::Chain::new(file.try_clone()?, image_size, map)?;
+            check_or_export_parts(file, chain, kind, map, drive, out)
         }
         Action::Batch(drive) => super::batch::run(file,image_size,drive,out),
         Action::Volume(ext) => {
@@ -306,6 +301,30 @@ fn recover_file(recovered: super::fs_recover::Recovered<BlockSource>, file: Bloc
                 let _ = (file, recovered, drive);
                 Err(io::ErrorKind::Unsupported.into())
             }
+}
+
+fn check_or_export_parts(
+    file: BlockSource,
+    mut chain: super::fragments::Chain<BlockSource>,
+    kind: &str,
+    map: &str,
+    drive: &str,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let n = super::export::candidate(&mut chain, kind, 0)?;
+    if n != chain.len {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "fragment length mismatch"));
+    }
+    if drive == "CHECK" {
+        return writeln!(out, "assembled\t{kind}\t{n}");
+    }
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    return super::export::assembled(file, chain, kind, map, drive, out);
+    #[cfg(not(all(windows, target_pointer_width = "64")))]
+    {
+        let _ = (file, map);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 fn smart_carve(mut file: BlockSource, image_size: u64, origin: u64, volume_len: u64, cluster: u64, out: &mut impl Write) -> io::Result<()> {

@@ -24,7 +24,7 @@ public sealed class Hit : INotifyPropertyChanged
     public bool CanSave => HasOffset && Studio.SupportsExport(Kind);
     public string FragmentMap { get; set; } = "";
     public bool IsFragmented => FragmentMap.Length > 0;
-    public bool CanRecover => Record >= 0 || (Entry >= 0 && Kind.ToUpperInvariant() is "JPG" or "JPE" or "PNG" or "ZIP" or "WAV" or "AVI");
+    public bool CanRecover => Record >= 0 || (Entry >= 0 && Kind.ToUpperInvariant() is "JPG" or "JPE" or "PNG" or "ZIP" or "WAV" or "AVI" or "PDF" or "BMP" or "GIF" or "MP4" or "MOV");
     public bool CanSelect => CanSave || CanRecover;
     public string OffsetText => Offset >= 0 ? $"0x{Offset:X8}" : Entry >= 0 ? Entry.ToString() : Record >= 0 ? Record.ToString() : "—";
     public Geometry Icon => Icons.ForKind(Kind);

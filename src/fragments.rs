@@ -12,6 +12,16 @@ pub struct Chain<R> {
 }
 impl<R> Chain<R> {
     pub fn new(input:R,size:u64,map:&str)->io::Result<Self>{
+        Self::parse(input, size, map, 2)
+    }
+
+    // A deleted FAT entry carries an exact length even for one cluster.
+    // The independent --fragments interface still requires two or more.
+    pub fn from_fat(input:R,size:u64,map:&str)->io::Result<Self>{
+        Self::parse(input, size, map, 1)
+    }
+
+    fn parse(input:R,size:u64,map:&str,min_parts:usize)->io::Result<Self>{
         let mut parts=Vec::new();
         let mut len=0u64;
         for field in map.split(',') {
@@ -24,7 +34,7 @@ impl<R> Chain<R> {
             parts.push((len,start,end));
             len=len.checked_add(n).filter(|v|*v<=1u64<<32).ok_or_else(invalid)?;
         }
-        if parts.len()<2 {return Err(invalid());}
+        if parts.len()<min_parts {return Err(invalid());}
         Ok(Self{input,parts,len,pos:0})
     }
 }
