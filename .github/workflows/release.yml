@@ -33,8 +33,8 @@ jobs:
           if (!$bad.WaitForExit(30000)) { $bad.Kill(); throw 'Integrity timeout' }
           if ($bad.ExitCode -ne 23) { throw 'Integrity check failed' }
           $expectedExe = (Get-FileHash RainyRecoverLab-Portable.exe).Hash
-          $listed = (Get-Content SHA256SUMS.txt | Select-Object -First 1)
-          if ($listed -notmatch [regex]::Escape($expectedExe)) { throw "SHA256SUMS.txt mismatch: $listed" }
+          $sums = Get-Content -Raw SHA256SUMS.txt
+          if ($sums -inotmatch [regex]::Escape($expectedExe)) { throw "SHA256SUMS.txt mismatch: $sums" }
       - name: Optional Authenticode signing
         shell: pwsh
         env:

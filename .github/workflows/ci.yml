@@ -67,9 +67,9 @@ jobs:
           if ($bad.ExitCode -ne 23) { throw 'Integrity check failed' }
           $expectedExe = (Get-FileHash RainyRecoverLab-Portable.exe).Hash
           $expectedZip = (Get-FileHash RainyRecoverLab-win-x64-portable.zip).Hash
-          $sums = Get-Content SHA256SUMS.txt
-          if ($sums -notmatch [regex]::Escape($expectedExe)) { throw "SHA256SUMS.txt missing exe hash" }
-          if ($sums -notmatch [regex]::Escape($expectedZip)) { throw "SHA256SUMS.txt missing zip hash" }
+          $sums = Get-Content -Raw SHA256SUMS.txt
+          if ($sums -inotmatch [regex]::Escape($expectedExe)) { throw "SHA256SUMS.txt missing exe hash" }
+          if ($sums -inotmatch [regex]::Escape($expectedZip)) { throw "SHA256SUMS.txt missing zip hash" }
           Get-Content SHA256SUMS.txt
       - name: Check Linux release engine
         if: runner.os == 'Linux'
