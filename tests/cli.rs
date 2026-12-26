@@ -85,6 +85,11 @@ fn list_disks_and_image_disk_cli() {
         .args(["--image-disk", src.to_str().unwrap(), orphan.to_str().unwrap()])
         .output().unwrap();
     assert!(!again.status.success());
+    let alias = Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--image-disk", src.to_str().unwrap(), src.to_str().unwrap()])
+        .output().unwrap();
+    assert!(!alias.status.success());
+    assert_eq!(fs::read(&src).unwrap(), data);
     let scan = Command::new(env!("CARGO_BIN_EXE_rainy-recover")).arg(&src).output().unwrap();
     assert!(scan.status.success(), "{scan:?}");
     fs::remove_dir_all(dir).unwrap();

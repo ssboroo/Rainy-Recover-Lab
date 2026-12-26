@@ -721,9 +721,29 @@ pub fn dest_disk_numbers(path: &Path) -> io::Result<Vec<u32>> {
     }
 }
 
-pub fn enforce_separate_destination(source: &BlockSource, dest: &Path) -> io::Result<()> {
+fn paths_alias(source: &BlockSource, dest: &Path) -> bool {
     if dest == source.path() || dest.to_string_lossy() == source.open_path() {
+        return true;
+    }
+    let source_path = if source.is_device() {
+        Path::new(source.open_path())
+    } else {
+        source.path()
+    };
+    match (std::fs::canonicalize(source_path), std::fs::canonicalize(dest)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn enforce_separate_destination(source: &BlockSource, dest: &Path) -> io::Result<()> {
+    if paths_alias(source, dest) {
         return Err(permission("destination aliases the source"));
+    }
+    // Regular image files may be cloned to another path on the same volume.
+    // Physical disks and raw volumes still require a different physical disk.
+    if !source.is_device() {
+        return Ok(());
     }
     #[cfg(windows)]
     {
@@ -742,12 +762,10 @@ pub fn enforce_separate_destination(source: &BlockSource, dest: &Path) -> io::Re
     }
     #[cfg(not(windows))]
     {
-        if source.is_device() {
-            if let (Ok(a), Ok(b)) = (std::fs::metadata(source.open_path()), std::fs::metadata(dest)) {
-                use std::os::unix::fs::MetadataExt;
-                if a.ino() == b.ino() && a.dev() == b.dev() {
-                    return Err(permission("destination aliases the source"));
-                }
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(source.open_path()), std::fs::metadata(dest)) {
+            use std::os::unix::fs::MetadataExt;
+            if a.ino() == b.ino() && a.dev() == b.dev() {
+                return Err(permission("destination aliases the source"));
             }
         }
         Ok(())
@@ -869,6 +887,19 @@ mod tests {
         assert!(reject_same_physical_disk(&[0, 1], 1).is_err());
         reject_same_physical_disk(&[0], 1).unwrap();
         reject_same_physical_disk(&[], 0).unwrap();
+    }
+
+    #[test]
+    fn regular_file_imaging_allows_same_volume_other_path() {
+        let dir = std::env::temp_dir().join(format!("rainy-sep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_path = dir.join("source.img");
+        let dest_path = dir.join("clone.img");
+        std::fs::write(&src_path, b"abcd").unwrap();
+        let src = BlockSource::open(&src_path, false).unwrap();
+        enforce_separate_destination(&src, &dest_path).unwrap();
+        assert!(enforce_separate_destination(&src, &src_path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
