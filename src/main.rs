@@ -10,6 +10,8 @@ mod large_scan;
 mod export;
 mod fat_index;
 mod volume_index;
+mod payload;
+mod fs_recover;
 use rainy_recover::{pdf_repair, png_repair, preview, sqlite_repair, video_repair};
 
 mod zip_carve;
@@ -521,6 +523,44 @@ fn preview_file(path:&Path,offset:u64,length:u64,text_mode:bool)->io::Result<()>
     Ok(())
 }
 
+enum VolumeSpec {
+    Whole,
+    Partition(u32),
+    Window(u64, u64),
+}
+
+fn split_volume(options: &[std::ffi::OsString]) -> io::Result<(VolumeSpec, &[std::ffi::OsString])> {
+    match options {
+        [cmd, index, rest @ ..] if cmd == "--partition" => {
+            let n = index.to_str().and_then(|s| s.parse().ok()).ok_or_else(commands::usage)?;
+            Ok((VolumeSpec::Partition(n), rest))
+        }
+        [a, start, b, len, rest @ ..] if a == "--volume-offset" && b == "--volume-length" => {
+            let start = start.to_str().and_then(|s| s.parse().ok()).ok_or_else(commands::usage)?;
+            let len = len.to_str().and_then(|s| s.parse().ok()).ok_or_else(commands::usage)?;
+            Ok((VolumeSpec::Window(start, len), rest))
+        }
+        _ => Ok((VolumeSpec::Whole, options)),
+    }
+}
+
+fn resolve_volume(file: &mut File, size: u64, spec: VolumeSpec) -> io::Result<(u64, u64)> {
+    match spec {
+        VolumeSpec::Whole => Ok((0, size)),
+        VolumeSpec::Window(start, len) => {
+            if len == 0 || start.checked_add(len).filter(|end| *end <= size).is_none() {
+                return Err(commands::usage());
+            }
+            Ok((start, len))
+        }
+        VolumeSpec::Partition(index) => {
+            let table = rainy_recover::partition::scan(file, size)?;
+            let part = rainy_recover::partition::select(&table, index)?;
+            Ok((part.start_bytes, part.length_bytes))
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     if env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--preview-image-info")){
@@ -599,25 +639,31 @@ fn main() -> io::Result<()> {
         }
     }
     let (path, options) = rest.split_last().ok_or_else(commands::usage)?;
+    let (origin_spec, options) = split_volume(options)?;
     let large = large_scan::parse(options)?;
     let action = if large.is_none() { commands::parse(options)? } else { None };
     let p = Path::new(path);
     if !p.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "regular image file required")); }
-    let mut options = File::options();
-    options.read(true);
+    let mut open = File::options();
+    open.read(true);
     #[cfg(windows)]
-    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_))) {
+    if large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..))) {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(1); // deny concurrent write/delete during verification and copy
+        open.share_mode(1); // deny concurrent write/delete during verification and copy
     }
-    let f = options.open(p)?;
+    let mut f = open.open(p)?;
     if !f.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file")); }
     let size = f.metadata()?.len();
+    let (origin, volume_len) = resolve_volume(&mut f, size, origin_spec)?;
     if let Some(plan) = large {
+        let plan = match plan {
+            large_scan::Plan::Full if origin != 0 || volume_len != size => large_scan::Plan::Range(origin, volume_len),
+            other => other,
+        };
         return large_scan::run(f, p, plan);
     }
     if let Some(action) = action {
-        return commands::run(action, f, size, &mut io::stdout().lock());
+        return commands::run(action, f, size, origin, volume_len, &mut io::stdout().lock());
     }
     let mut verifier = BufReader::new(File::open(p)?);
     eprintln!("Live candidates; extent checks do not establish decodability.");
@@ -639,7 +685,9 @@ fn main() -> io::Result<()> {
             }
             Ok(())
         });
-        let scanned = scan(f, |offset, kind| {
+        let mut window = rainy_recover::partition::Window::new(f, origin, volume_len)?;
+        let scanned = scan(&mut window, |offset, kind| {
+            let offset = origin.checked_add(offset).ok_or_else(|| io::Error::other("offset overflow"))?;
             {
                 let mut out = output.lock().map_err(|_| io::Error::other("output lock poisoned"))?;
                 writeln!(out, "found\t{offset}\t{kind}")?;

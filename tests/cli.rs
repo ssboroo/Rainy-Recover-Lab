@@ -142,3 +142,262 @@ fn fragmented_fat32_image() {
     }
     fs::remove_file(path).unwrap();
 }
+
+fn ntfs_fixup(b: &mut [u8]) {
+    b[..4].copy_from_slice(b"FILE");
+    b[4] = 48; b[6] = 2; b[16] = 1; b[20] = 56;
+    b[48] = 42; b[510] = 42;
+}
+
+fn ntfs_name_attr(a: &mut [u8], name: &str, parent: u8) -> usize {
+    a[0] = 0x30; a[4] = 128; a[16] = 66 + 2 * name.len() as u8; a[20] = 24;
+    a[24] = parent; a[30] = 1; a[88] = name.len() as u8;
+    for (i, v) in name.bytes().enumerate() { a[90 + i * 2] = v; }
+    128
+}
+
+fn ntfs_resident_data(a: &mut [u8], data: &[u8]) -> usize {
+    let len = (24 + data.len() + 7) & !7;
+    a[0] = 0x80; a[4] = len as u8; a[16] = data.len() as u8; a[20] = 24;
+    a[24..24 + data.len()].copy_from_slice(data);
+    len
+}
+
+fn ntfs_nonres_data(a: &mut [u8], lcn: u8, clusters: u8, size: u16) -> usize {
+    a[0] = 0x80; a[4] = 72; a[8] = 1; a[24] = clusters - 1; a[32] = 64;
+    a[40..42].copy_from_slice(&(u16::from(clusters) * 512).to_le_bytes());
+    a[48..50].copy_from_slice(&size.to_le_bytes());
+    a[56..58].copy_from_slice(&size.to_le_bytes());
+    a[64..68].copy_from_slice(&[0x11, clusters, lcn, 0]);
+    72
+}
+
+fn build_ntfs() -> Vec<u8> {
+    let mut img = vec![0u8; 32 * 512];
+    img[3..11].copy_from_slice(b"NTFS    ");
+    img[12] = 2; img[13] = 1; img[40] = 32; img[48] = 4; img[64] = 1;
+    img[510] = 85; img[511] = 170;
+    {
+        let b = &mut img[4 * 512..5 * 512];
+        ntfs_fixup(b); b[22] = 1;
+        let a = &mut b[56..];
+        a[0] = 128; a[4] = 72; a[8] = 1; a[24] = 11; a[32] = 64;
+        a[40..42].copy_from_slice(&6144u16.to_le_bytes());
+        a[48..50].copy_from_slice(&6144u16.to_le_bytes());
+        a[56..58].copy_from_slice(&6144u16.to_le_bytes());
+        a[64..68].copy_from_slice(&[0x11, 12, 4, 0]);
+        a[72..76].fill(255);
+        b[24..28].copy_from_slice(&132u32.to_le_bytes());
+    }
+    {
+        let b = &mut img[9 * 512..10 * 512];
+        ntfs_fixup(b); b[22] = 3;
+        let used = ntfs_name_attr(&mut b[56..], ".", 5);
+        b[56 + used..60 + used].fill(255);
+        b[24..28].copy_from_slice(&(60 + used as u32).to_le_bytes());
+    }
+    {
+        let b = &mut img[10 * 512..11 * 512];
+        ntfs_fixup(b); b[22] = 1;
+        let a = &mut b[56..];
+        let n = ntfs_resident_data(a, &[0u8; 8]);
+        a[n..n + 4].fill(255);
+        b[24..28].copy_from_slice(&(60 + n as u32).to_le_bytes());
+    }
+    {
+        let b = &mut img[11 * 512..12 * 512];
+        ntfs_fixup(b); b[22] = 0;
+        let n1 = ntfs_name_attr(&mut b[56..], "note.TXT", 5);
+        let n2 = ntfs_resident_data(&mut b[56 + n1..], b"hello");
+        b[56 + n1 + n2..60 + n1 + n2].fill(255);
+        b[24..28].copy_from_slice(&(60 + n1 as u32 + n2 as u32).to_le_bytes());
+    }
+    {
+        let b = &mut img[12 * 512..13 * 512];
+        ntfs_fixup(b); b[22] = 0;
+        let n1 = ntfs_name_attr(&mut b[56..], "blob.BIN", 5);
+        let n2 = ntfs_nonres_data(&mut b[56 + n1..], 20, 1, 20);
+        b[56 + n1 + n2..60 + n1 + n2].fill(255);
+        b[24..28].copy_from_slice(&(60 + n1 as u32 + n2 as u32).to_le_bytes());
+    }
+    img[20 * 512..20 * 512 + 20].copy_from_slice(b"0123456789abcdefghij");
+    {
+        let b = &mut img[13 * 512..14 * 512];
+        ntfs_fixup(b); b[22] = 0;
+        let n1 = ntfs_name_attr(&mut b[56..], "list.DAT", 5);
+        let a = &mut b[56 + n1..];
+        a[0] = 0x20; a[4] = 56; a[16] = 32; a[20] = 24;
+        a[24] = 0x80; a[28] = 32; a[40] = 10;
+        a[56..60].fill(255);
+        b[24..28].copy_from_slice(&(60 + n1 as u32 + 56).to_le_bytes());
+    }
+    {
+        let b = &mut img[14 * 512..15 * 512];
+        ntfs_fixup(b); b[22] = 0; b[32] = 9;
+        let n = ntfs_nonres_data(&mut b[56..], 21, 1, 12);
+        b[56 + n..60 + n].fill(255);
+        b[24..28].copy_from_slice(&(60 + n as u32).to_le_bytes());
+    }
+    img[21 * 512..21 * 512 + 12].copy_from_slice(b"ATTRLISTDATA");
+    img
+}
+
+fn exfat_set(b: &mut [u8], name: &str, cluster: u8, size: u16, contig: bool) {
+    b[0] = 5; b[1] = 2; b[4] = 32;
+    b[32] = 0x40; b[33] = if contig { 3 } else { 1 };
+    b[35] = name.encode_utf16().count() as u8;
+    b[40..42].copy_from_slice(&size.to_le_bytes());
+    b[52] = cluster;
+    b[56..58].copy_from_slice(&size.to_le_bytes());
+    b[64] = 0x41;
+    for (i, c) in name.encode_utf16().enumerate() {
+        b[66 + 2 * i..68 + 2 * i].copy_from_slice(&c.to_le_bytes());
+    }
+    let mut sum = 0u16;
+    for (j, &v) in b[..96].iter().enumerate() {
+        if j != 2 && j != 3 {
+            sum = sum.rotate_right(1).wrapping_add((if j % 32 == 0 { v | 128 } else { v }) as u16);
+        }
+    }
+    b[2..4].copy_from_slice(&sum.to_le_bytes());
+}
+
+fn build_exfat() -> Vec<u8> {
+    let mut img = vec![0u8; 40 * 512];
+    img[3..11].copy_from_slice(b"EXFAT   ");
+    img[72] = 40; img[80] = 24; img[84] = 1; img[88] = 25; img[92] = 15; img[96] = 2;
+    img[108] = 9; img[110] = 1; img[510] = 85; img[511] = 170;
+    img[24 * 512 + 8..24 * 512 + 12].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    img[24 * 512 + 24..24 * 512 + 28].copy_from_slice(&7u32.to_le_bytes());
+    img[24 * 512 + 28..24 * 512 + 32].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+    exfat_set(&mut img[25 * 512..], "keep.TXT", 4, 5, true);
+    img[27 * 512..27 * 512 + 5].copy_from_slice(b"HELLO");
+    exfat_set(&mut img[25 * 512 + 96..], "chain.BIN", 6, 600, false);
+    img[29 * 512..30 * 512].fill(1);
+    img[30 * 512..30 * 512 + 88].fill(2);
+    img
+}
+
+fn mbr_wrap(volume: &[u8], start_lba: u32) -> Vec<u8> {
+    let mut disk = vec![0u8; (start_lba as usize + volume.len() / 512 + 8) * 512];
+    disk[510] = 0x55; disk[511] = 0xaa;
+    disk[450] = 0x07;
+    disk[454..458].copy_from_slice(&start_lba.to_le_bytes());
+    disk[458..462].copy_from_slice(&(volume.len() as u32 / 512).to_le_bytes());
+    let off = start_lba as usize * 512;
+    disk[off..off + volume.len()].copy_from_slice(volume);
+    disk
+}
+
+#[test]
+fn partitions_and_volume_windows() {
+    let dir = std::env::temp_dir().join(format!("rainy-part-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("disk.img");
+    let volume = build_ntfs();
+    fs::write(&path, mbr_wrap(&volume, 8)).unwrap();
+    let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_rainy-recover")).args(args).arg(&path).output().unwrap();
+    let parts = run(&["--partitions"]);
+    assert!(parts.status.success(), "{parts:?}");
+    let text = String::from_utf8(parts.stdout).unwrap();
+    assert!(text.contains("1\tMBR\t07"));
+    assert!(text.contains("\t4096\t"));
+    assert!(!run(&["--deleted"]).status.success());
+    let listed = run(&["--partition", "1", "--deleted"]);
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.contains("note.TXT"), "{listed}");
+    assert!(listed.contains("blob.BIN"), "{listed}");
+    assert!(listed.contains("list.DAT"), "{listed}");
+    let recovered = run(&["--partition", "1", "--ntfs-recover", "8", "CHECK"]);
+    assert!(recovered.status.success(), "{recovered:?}");
+    assert!(String::from_utf8(recovered.stdout).unwrap().contains("recovered\tNTFS\tblob.BIN\t20\t"));
+    let geo = run(&["--volume-offset", "4096", "--volume-length", "16384", "--geometry"]);
+    assert!(geo.status.success(), "{geo:?}");
+    assert!(String::from_utf8(geo.stdout).unwrap().contains("NTFS Some"));
+    fs::write(&path, &volume).unwrap();
+    assert!(run(&["--deleted"]).status.success());
+    fs::remove_file(&path).unwrap();
+    fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn ntfs_deleted_resident_nonresident_and_attribute_list() {
+    let path = std::env::temp_dir().join(format!("rainy-ntfs-{}.img", std::process::id()));
+    fs::write(&path, build_ntfs()).unwrap();
+    let run = |id: &str| Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--ntfs-recover", id, "CHECK"]).arg(&path).output().unwrap();
+    for (id, name, size) in [("7", "note.TXT", "5"), ("8", "blob.BIN", "20"), ("9", "list.DAT", "12")] {
+        let out = run(id);
+        assert!(out.status.success(), "{id} {out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&format!("recovered\tNTFS\t{name}\t{size}\t")), "{text}");
+        assert!(text.contains("complete"));
+    }
+    assert!(!run("5").status.success());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn exfat_deleted_contiguous_and_chained() {
+    let path = std::env::temp_dir().join(format!("rainy-exfat-{}.img", std::process::id()));
+    fs::write(&path, build_exfat()).unwrap();
+    let listed = Command::new(env!("CARGO_BIN_EXE_rainy-recover")).args(["--deleted"]).arg(&path).output().unwrap();
+    assert!(listed.status.success(), "{listed:?}");
+    let text = String::from_utf8(listed.stdout).unwrap();
+    assert!(text.contains("keep.TXT"), "{text}");
+    assert!(text.contains("chain.BIN"), "{text}");
+    let run = |cluster: &str| Command::new(env!("CARGO_BIN_EXE_rainy-recover"))
+        .args(["--exfat-recover", cluster, "CHECK"]).arg(&path).output().unwrap();
+    let a = run("4");
+    assert!(a.status.success(), "{a:?}");
+    assert!(String::from_utf8(a.stdout).unwrap().contains("recovered\texFAT\tkeep.TXT\t5\t"));
+    let b = run("6");
+    assert!(b.status.success(), "{b:?}");
+    assert!(String::from_utf8(b.stdout).unwrap().contains("recovered\texFAT\tchain.BIN\t600\t"));
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn gpt_disk_lists_named_partition() {
+    let path = std::env::temp_dir().join(format!("rainy-gpt-{}.img", std::process::id()));
+    let mut img = vec![0u8; 128 * 512];
+    img[510] = 0x55; img[511] = 0xaa;
+    img[450] = 0xee; img[454] = 1; img[458] = 127;
+    let mut entries = vec![0u8; 128 * 128];
+    entries[0] = 0xa2; entries[1] = 0xa0; entries[2] = 0xd0; entries[3] = 0xeb;
+    entries[32] = 8; entries[40] = 15;
+    for (i, c) in "DATA".encode_utf16().enumerate() {
+        entries[56 + i * 2] = c as u8;
+    }
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 }; }
+        }
+        !crc
+    }
+    let array_crc = crc32(&entries);
+    img[2 * 512..2 * 512 + entries.len()].copy_from_slice(&entries);
+    img[95 * 512..95 * 512 + entries.len()].copy_from_slice(&entries);
+    let mut header = vec![0u8; 92];
+    header[..8].copy_from_slice(b"EFI PART");
+    header[12] = 92; header[24] = 1; header[32] = 127; header[40] = 8; header[48] = 94;
+    header[72] = 2; header[80] = 128; header[84] = 128;
+    header[88..92].copy_from_slice(&array_crc.to_le_bytes());
+    let crc = crc32(&header);
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    img[512..512 + 92].copy_from_slice(&header);
+    header[24] = 127; header[32] = 1; header[72] = 95; header[16..20].fill(0);
+    let crc = crc32(&header);
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    img[127 * 512..127 * 512 + 92].copy_from_slice(&header);
+    fs::write(&path, img).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_rainy-recover")).args(["--partitions"]).arg(&path).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("GPT"));
+    assert!(text.contains("DATA"));
+    fs::remove_file(path).unwrap();
+}

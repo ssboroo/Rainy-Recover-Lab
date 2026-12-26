@@ -35,6 +35,8 @@ Build with `cargo build --release`, run `cargo test` and use `rainy-recover --he
 Only use authorized regular files. No physical disk acquisition. Candidate export is experimental on Windows x64.
 
 - `rainy-recover IMAGE` streams signature candidates. See --help for identification, preview and diagnostic options.
+- `rainy-recover --partitions DISK_IMAGE` lists MBR (including extended) or GPT partitions after header and CRC checks.
+- Prefix `--partition INDEX` or `--volume-offset START --volume-length LEN` to scan or recover inside one partition. Volume images that already start at byte 0 stay unchanged.
 - `rainy-recover --geometry VOLUME_IMAGE` probes FAT32, exFAT, NTFS and ext4 at volume start.
 - `rainy-recover --fat32-deleted VOLUME_IMAGE` lists deleted short directory records under live folders as TSV. Insert an extension before the image (e.g. `--fat32-deleted jpg card.img`) to filter by extension, independent of case.
 - `rainy-recover --verify JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET IMAGE` checks extent boundaries (4 GiB limit) and reads the selected bytes into a discard sink. This does not guarantee decodability.
@@ -47,11 +49,13 @@ License selection pending.
 ## NTFS and exFAT deleted-file index
 
 Run `rainy-recover --deleted volume.img` or `rainy-recover --deleted jpg volume.img`.
-The optional filter is a case-insensitive ASCII extension without a dot. Output is TSV with filesystem, extension, parent path, deleted filename and MFT record number (NTFS) or first cluster (exFAT). A parent path is current directory evidence, not a guarantee of the historical path. A question mark means unresolved. Names are display data only. No content recovery or allocation check is implied.
+The optional filter is a case-insensitive ASCII extension without a dot. Output is TSV with filesystem, extension, parent path, deleted filename and MFT record number (NTFS) or first cluster (exFAT). A parent path is current directory evidence, not a guarantee of the historical path. A question mark means unresolved. Names are display data only.
 
-- NTFS follows non-sparse MFT runs within one base DATA attribute, up to 512 MiB and 65,536 retained names/directories. Fixups and parent sequence numbers are checked. Multiple directory aliases, missing ancestors and cycles are left unresolved. Attribute lists are unsupported.
-- exFAT follows active FAT links and contiguous live directories, validating entry-set checksums. Limits include 64 MiB of directory reads, 32 MiB per directory and 32 levels. Deleted folders are not followed.
-- Both readers require a volume starting at byte zero. Invalid records may be skipped. A nonzero exit means output may be partial. The TSV budget is 32 MiB.
+Recover surviving deleted content with `rainy-recover --ntfs-recover RECORD CHECK volume.img` or `rainy-recover --exfat-recover FIRST_CLUSTER CHECK volume.img`. CHECK reports original names, size and integrity (`resident`, `free`, `allocated`, `unknown` or `partial`). `allocated` means those clusters are marked in use again and may have been overwritten. On Windows x64, replace CHECK with a destination drive such as `E:` to publish through the separate-disk export path with read-back verification. Incomplete chains are not exported.
+
+- NTFS follows non-sparse MFT runs, up to 512 MiB and 65,536 retained names/directories. Fixups and parent sequence numbers are checked. Multiple directory aliases, missing ancestors and cycles are left unresolved. Deleted unnamed `$DATA` may be resident, non-resident or described by `$ATTRIBUTE_LIST` extension records. Compressed or encrypted streams are rejected.
+- exFAT follows active FAT links and contiguous live directories, validating entry-set checksums. Deleted files recover original names and both `NoFatChain` contiguous runs and FAT-chained allocations. Limits include 64 MiB of directory reads, 32 MiB per directory and 32 levels. Deleted folders are not followed.
+- Readers accept a volume at byte zero or a selected partition window. Invalid records may be skipped. A nonzero exit means output may be partial. The TSV budget is 32 MiB.
 
 ## Experimental Windows x64 candidate export
 

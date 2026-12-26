@@ -1,4 +1,4 @@
-use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, recovery};
+use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, partition, recovery};
 use std::{ffi::OsString, fs::File, io::{self, Read, Write}};
 
 pub const HELP: &str = "rainy-recover IMAGE
@@ -8,10 +8,14 @@ pub const HELP: &str = "rainy-recover IMAGE
   --scan-large IMAGE
   --scan-range START LENGTH IMAGE
   --resume TOKEN IMAGE
+  --partitions DISK_IMAGE
+  --partition INDEX | --volume-offset START --volume-length LEN
   --geometry VOLUME_IMAGE
   --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
   --fat32-deleted VOLUME_IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
+  --ntfs-recover RECORD CHECK|DRIVE VOLUME_IMAGE
+  --exfat-recover FIRST_CLUSTER CHECK|DRIVE VOLUME_IMAGE
   --export JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)\n  --verify JPEG|PNG|ZIP|WAV|WEBP|AVI OFFSET IMAGE
   --preview-hex|--preview-text|--preview-image-info IMAGE OFFSET LENGTH
   --diagnose png|pdf|sqlite|video|zip FILE
@@ -35,6 +39,13 @@ pub enum Action<'a> {
     Deleted(Option<&'a str>),
     Verify(&'a str, u64),
     Export(&'a str, u64, &'a str),
+    Partitions,
+    NtfsRecover(u64, &'a str),
+    ExfatRecover(u64, &'a str),
+}
+
+fn drive_ok(d: &str) -> bool {
+    d == "CHECK" || (d.len()==2 && d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(':'))
 }
 
 pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
@@ -47,15 +58,13 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
         },
         [cmd,entry,d] if cmd=="--fat-chain"=>{
             let d=d.to_str().ok_or_else(usage)?;
-            if !(d=="CHECK" || (d.len()==2 && d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(':'))) {
-                return Err(usage());
-            }
+            if !drive_ok(d) { return Err(usage()); }
             Action::FatChain(entry.to_str().and_then(|s|s.parse().ok()).ok_or_else(usage)?,d)
         }
         [cmd,k,m,d] if cmd=="--fragments" => {
             let k=k.to_str().ok_or_else(usage)?;
             let d=d.to_str().ok_or_else(usage)?;
-            if !super::exportable(k) || !(d=="CHECK" || (d.len()==2 && d.as_bytes()[0].is_ascii_alphabetic() && d.ends_with(':'))) {
+            if !super::exportable(k) || !drive_ok(d) {
                 return Err(usage());
             }
             Action::Fragments(k,m.to_str().ok_or_else(usage)?,d)
@@ -76,6 +85,7 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
             Action::Volume(Some(s))
         }
         [cmd] if cmd == "--geometry" => Action::Geometry,
+        [cmd] if cmd == "--partitions" => Action::Partitions,
         [cmd] if cmd == "--fat32-deleted" => Action::Deleted(None),
         [cmd, ext] if cmd == "--fat32-deleted" => {
             let s = ext.to_str().ok_or_else(usage)?;
@@ -83,6 +93,12 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
                 return Err(usage());
             }
             Action::Deleted(Some(s))
+        }
+        [cmd, id, d] if cmd == "--ntfs-recover" || cmd == "--exfat-recover" => {
+            let d = d.to_str().ok_or_else(usage)?;
+            if !drive_ok(d) { return Err(usage()); }
+            let n = id.to_str().and_then(|s| s.parse().ok()).ok_or_else(usage)?;
+            if cmd == "--ntfs-recover" { Action::NtfsRecover(n, d) } else { Action::ExfatRecover(n, d) }
         }
         [cmd, kind, offset, drive] if cmd == "--export" => {
             let kind = kind.to_str().ok_or_else(usage)?;
@@ -104,15 +120,39 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
     }))
 }
 
-pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) -> io::Result<()> {
+fn window(file: &File, origin: u64, volume_len: u64) -> io::Result<partition::Window<File>> {
+    partition::Window::new(file.try_clone()?, origin, volume_len)
+}
+
+fn shift_map(map: &str, origin: u64) -> io::Result<String> {
+    if origin == 0 { return Ok(map.to_owned()); }
+    let mut parts = Vec::new();
+    for field in map.split(',') {
+        let (start, n) = field.split_once(':').ok_or_else(usage)?;
+        let start = start.parse::<u64>().map_err(|_| usage())?.checked_add(origin).ok_or_else(usage)?;
+        parts.push(format!("{start}:{n}"));
+    }
+    Ok(parts.join(","))
+}
+
+pub fn run(action: Action<'_>, mut file: File, image_size: u64, origin: u64, volume_len: u64, out: &mut impl Write) -> io::Result<()> {
     match action {
-        Action::Resilient(sector) => super::media::image(file,size,sector,out),
+        Action::Partitions => partition::list(&mut file, image_size, out),
+        Action::Resilient(sector) => {
+            if origin == 0 && volume_len == image_size {
+                super::media::image(file, image_size, sector, out)
+            } else {
+                Err(io::Error::new(io::ErrorKind::Unsupported, "resilient scan uses the whole image"))
+            }
+        }
         Action::FatChain(entry,drive)=>{
-            let (kind,map)=super::fat_index::chain(&mut file,size,entry)?;
-            run(Action::Fragments(kind,&map,drive),file,size,out)
+            let mut vol = window(&file, origin, volume_len)?;
+            let (kind,map)=super::fat_index::chain(&mut vol, volume_len, entry)?;
+            let map = shift_map(&map, origin)?;
+            run(Action::Fragments(kind,&map,drive),file,image_size,0,image_size,out)
         }
         Action::Fragments(kind,map,drive)=>{
-            let mut chain=super::fragments::Chain::new(file.try_clone()?,size,map)?;
+            let mut chain=super::fragments::Chain::new(file.try_clone()?,image_size,map)?;
             let n=super::export::candidate(&mut chain,kind,0)?;
             if n!=chain.len {return Err(io::Error::new(io::ErrorKind::InvalidData,"fragment length mismatch"));}
             if drive=="CHECK" {return writeln!(out,"assembled\t{kind}\t{n}");}
@@ -121,31 +161,63 @@ pub fn run(action: Action<'_>, mut file: File, size: u64, out: &mut impl Write) 
             #[cfg(not(all(windows,target_pointer_width="64")))]
             return Err(io::ErrorKind::Unsupported.into());
         }
-        Action::Batch(drive) => super::batch::run(file,size,drive,out),
-        Action::Volume(ext) => super::volume_index::list(&mut file, size, ext, out),
-        Action::Geometry => {
-            let mut head = vec![0; size.min(2048) as usize];
-            file.read_exact(&mut head)?;
-            writeln!(out, "FAT32 {:?}", fat32::parse(&head, size))?;
-            writeln!(out, "exFAT {:?}", exfat::parse(&head, size))?;
-            writeln!(out, "NTFS {:?}", ntfs::parse(&head, size))?;
-            writeln!(out, "ext4 {:?}", ext4::parse(head.get(1024..).unwrap_or_default(), size))
+        Action::Batch(drive) => super::batch::run(file,image_size,drive,out),
+        Action::Volume(ext) => {
+            let mut vol = window(&file, origin, volume_len)?;
+            super::volume_index::list(&mut vol, volume_len, ext, out)
         }
-        Action::Deleted(ext) => super::fat_index::list(&mut file, size, ext, out),
-        Action::Export(kind, offset, drive) => super::export::run(file, kind, offset, drive, out),
+        Action::Geometry => {
+            let mut vol = window(&file, origin, volume_len)?;
+            let mut head = vec![0; volume_len.min(2048) as usize];
+            vol.read_exact(&mut head)?;
+            writeln!(out, "FAT32 {:?}", fat32::parse(&head, volume_len))?;
+            writeln!(out, "exFAT {:?}", exfat::parse(&head, volume_len))?;
+            writeln!(out, "NTFS {:?}", ntfs::parse(&head, volume_len))?;
+            writeln!(out, "ext4 {:?}", ext4::parse(head.get(1024..).unwrap_or_default(), volume_len))
+        }
+        Action::Deleted(ext) => {
+            let mut vol = window(&file, origin, volume_len)?;
+            super::fat_index::list(&mut vol, volume_len, ext, out)
+        }
+        Action::NtfsRecover(record, drive) => {
+            recover_file(super::fs_recover::ntfs(file.try_clone()?, origin, volume_len, record)?, file, drive, out)
+        }
+        Action::ExfatRecover(record, drive) => {
+            recover_file(super::fs_recover::exfat(file.try_clone()?, origin, volume_len, record)?, file, drive, out)
+        }
+        Action::Export(kind, offset, drive) => {
+            let offset = offset.checked_add(origin).ok_or_else(usage)?;
+            super::export::run(file, kind, offset, drive, out)
+        }
         Action::Verify(kind, offset) => {
+            verify(file, image_size, origin, kind, offset, out)
+        }
+    }
+}
+
+fn recover_file(recovered: super::fs_recover::Recovered<File>, file: File, drive: &str, out: &mut impl Write) -> io::Result<()> {
+            if drive == "CHECK" { return super::fs_recover::check(recovered, out); }
+            #[cfg(all(windows,target_pointer_width="64"))]
+            return super::export::recovered(file, recovered, drive, out);
+            #[cfg(not(all(windows,target_pointer_width="64")))]
+            {
+                let _ = (file, recovered, drive);
+                Err(io::ErrorKind::Unsupported.into())
+            }
+}
+
+fn verify(mut file: File, image_size: u64, origin: u64, kind: &str, offset: u64, out: &mut impl Write) -> io::Result<()> {
+            let offset = offset.checked_add(origin).ok_or_else(usage)?;
             let length = super::export::candidate(&mut file, kind, offset)?;
             let invalid = |e: catalog::Error| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"));
-            let mut list = catalog::Catalog::new(size, 1);
+            let mut list = catalog::Catalog::new(image_size, 1);
             list.found(offset, kind).map_err(invalid)?;
             list.checked(offset, kind, Some(length)).map_err(invalid)?;
             list.finish().map_err(invalid)?;
             list.select(offset, kind, true).map_err(invalid)?;
             for (start, name, len) in list.selected().map_err(invalid)? {
-                let n = recovery::copy_extent(&mut file, &mut io::sink(), size, start, len)?;
+                let n = recovery::copy_extent(&mut file, &mut io::sink(), image_size, start, len)?;
                 writeln!(out, "readable\t{start}\t{name}\t{n}")?;
             }
             Ok(())
-        }
-    }
 }
