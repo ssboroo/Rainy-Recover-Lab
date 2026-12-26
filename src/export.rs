@@ -55,7 +55,7 @@ fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-pub use win::{run,run_pinned,assembled,recovered,session};
+pub use win::{run,run_pinned,assembled,recovered,repaired_bytes,session};
 
 #[cfg(not(any(test,all(windows,target_pointer_width="64"))))]
 #[derive(Default)]
