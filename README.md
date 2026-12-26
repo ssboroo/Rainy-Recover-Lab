@@ -3,7 +3,7 @@ Offline portable data recovery and SSD/NAND research platform.
 
 **Status:** Commercial portable Windows x64 desktop and Rust engine. Physical sources are opened strictly read-only. Independent hardware lab validation remains pending.
 
-- Windows x64 portable folder; no installer, no machine-wide .NET runtime.
+- Single-file Windows x64 build (`RainyRecoverLab-Portable.exe`) with an embedded Rust engine. No installer or machine-wide .NET runtime is required.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
 - Separate experimental SSD/NAND laboratory and future Linux live USB.
 - Physically erased NAND recovery is not a supported capability.
