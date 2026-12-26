@@ -104,6 +104,7 @@ fn windows_health(open_path: &str, read_only: bool) -> io::Result<Health> {
 
 #[cfg(windows)]
 fn windows_query(open_path: &str) -> io::Result<Health> {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     const GENERIC_READ: u32 = 0x8000_0000;
     const FILE_SHARE_READ: u32 = 1;
@@ -125,14 +126,14 @@ fn windows_query(open_path: &str) -> io::Result<Health> {
             template: *mut u8,
         ) -> isize;
         fn DeviceIoControl(
-            h: isize,
+            h: *mut c_void,
             code: u32,
-            in_buf: *mut u8,
-            in_len: u32,
-            out_buf: *mut u8,
-            out_len: u32,
+            input: *const u8,
+            input_len: u32,
+            output: *mut u8,
+            output_len: u32,
             returned: *mut u32,
-            overlapped: *mut u8,
+            overlapped: *mut c_void,
         ) -> i32;
         fn CloseHandle(h: isize) -> i32;
     }
@@ -160,9 +161,9 @@ fn windows_query(open_path: &str) -> io::Result<Health> {
     let mut returned = 0u32;
     let predict_ok = unsafe {
         DeviceIoControl(
-            handle,
+            handle as *mut c_void,
             IOCTL_STORAGE_PREDICT_FAILURE,
-            std::ptr::null_mut(),
+            std::ptr::null(),
             0,
             predict.as_mut_ptr(),
             predict.len() as u32,
@@ -181,9 +182,9 @@ fn windows_query(open_path: &str) -> io::Result<Health> {
     let mut desc = [0u8; 1024];
     let query_ok = unsafe {
         DeviceIoControl(
-            handle,
+            handle as *mut c_void,
             IOCTL_STORAGE_QUERY_PROPERTY,
-            query.as_mut_ptr(),
+            query.as_ptr(),
             query.len() as u32,
             desc.as_mut_ptr(),
             desc.len() as u32,

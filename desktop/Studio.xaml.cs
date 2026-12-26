@@ -32,8 +32,10 @@ public partial class Studio : Window
     FileStream? guard;
     SourceState? source;
     CancellationTokenSource? job, preview;
-    bool dark, folders, grouping, closing, ntFolders, fatFoldersMode;
+    bool dark, folders, grouping, closing, ntFolders, fatFoldersMode, intactOnly;
     int sector = 512, bad, saved, selected, page, failed, partitionIndex = -1, scanStage, threads;
+    string category = "Бүгд";
+    string lastExportFolder = "";
     bool capped, progressKnown;
     long readBytes, sourceSize;
     const int MaxRows = 4096;
@@ -69,6 +71,7 @@ public partial class Studio : Window
         BuildNav();
         BuildMap();
         Wire();
+        BuildCategoryChips();
         Theme(false);
         Group(false);
         ShowPage(0);
@@ -148,6 +151,9 @@ public partial class Studio : Window
         Folders.Click += (_, _) => Group(true);
         Groups.SelectionChanged += (_, _) => { if (!grouping) view.Refresh(); };
         Search.TextChanged += (_, _) => view.Refresh();
+        IntactOnly.Checked += (_, _) => { intactOnly = true; view.Refresh(); };
+        IntactOnly.Unchecked += (_, _) => { intactOnly = false; view.Refresh(); };
+        OpenRecovered.Click += (_, _) => OpenRecoveredFolder();
         Table.SelectionChanged += async (_, _) => await Describe();
         Table.PreviewKeyDown += TableSpace;
         Verify.Click += async (_, _) => await VerifySelected();
@@ -294,7 +300,7 @@ public partial class Studio : Window
 
     Border HealthPill(DiskInfo disk)
     {
-        var pill = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 4), Margin = new Thickness(0, 0, 8, 0) };
+        var pill = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 8, 0) };
         var label = new TextBlock { Text = disk.HealthLabel, FontSize = 13 };
         if (disk.HealthStatus is "warning" or "critical")
         {
@@ -438,7 +444,7 @@ public partial class Studio : Window
         }
         catch (Exception e)
         {
-            Status.Text = "Administrator эрхээр нээж чадсангүй. " + e.Message;
+            Status.Text = "Администратор эрхээр нээж чадсангүй. " + e.Message;
         }
     }
 
@@ -455,8 +461,8 @@ public partial class Studio : Window
         Append(stderr);
         if (code != 0)
         {
-            Status.Text = stderr.Contains("Administrator") ? "Хандах эрх хүрэлцсэнгүй — Administrator эрхээр ажиллуулна уу" : "Диск шалгаж чадсангүй.";
-            if (stderr.Contains("Administrator")) ShowAccessDenied();
+            Status.Text = stderr.Contains("Administrator") || stderr.Contains("Администратор") ? "Хандах эрх хүрэлцсэнгүй — Администратор эрхээр ажиллуулна уу" : "Диск шалгаж чадсангүй.";
+            if (stderr.Contains("Administrator") || stderr.Contains("Администратор")) ShowAccessDenied();
             return;
         }
         var line = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault(l => l.StartsWith("disk\t"));
@@ -502,7 +508,7 @@ public partial class Studio : Window
         catch (Exception e)
         {
             ShowAccessDenied();
-            Status.Text = "Хандах эрх хүрэлцсэнгүй — Administrator эрхээр ажиллуулна уу";
+            Status.Text = "Хандах эрх хүрэлцсэнгүй — Администратор эрхээр ажиллуулна уу";
             Note("Физик диск нээх", "Хориглосон", "err");
             Append(e.Message);
         }
@@ -542,7 +548,7 @@ public partial class Studio : Window
         SourceName.Text = state.DisplayName;
         SourceCap.Text = FormatBytes(state.SizeBytes);
         SourceIcon.Data = state.Icon;
-        Status.Text = "Зөвхөн унших горимоор нээлээ";
+        Status.Text = "Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй";
         Note("Эх үүсвэр сонгосон", "Бэлэн", "ok");
         Update();
     }
@@ -691,6 +697,7 @@ public partial class Studio : Window
     void ShowScanStage(int stage)
     {
         scanStage = stage;
+        UpdateSteps();
         ScanLive.Visibility = stage == 0 ? Visibility.Visible : Visibility.Collapsed;
         ScanResults.Visibility = stage == 1 ? Visibility.Visible : Visibility.Collapsed;
         ScanDest.Visibility = stage == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -781,8 +788,12 @@ public partial class Studio : Window
         if (guard == null || source == null || destLetter.Length != 2 || selected == 0) return;
         saved = 0; failed = 0;
         await Run(["--export-batch", destLetter, source.Path], Selection());
+        lastExportFolder = destLetter + "\\";
+        long recoveredBytes = items.Where(h => h.State == "Хадгалсан").Sum(h => h.SizeBytes);
         CopiedCount.Text = $"{saved} файл хуулсан";
         PartialCount.Text = $"{Math.Max(failed, selected - saved)} файл дутуу";
+        RecoverBannerTitle.Text = saved > 0 ? "Сэргээлт дууслаа" : "Сэргээлт дутуу дууслаа";
+        RecoverBannerDetail.Text = $"{saved} файл сэргээлээ. Нийт хэмжээ {FormatBytes(recoveredBytes)}. Хадгалсан хавтас: {lastExportFolder}";
         ShowScanStage(4);
     }
 
@@ -1020,7 +1031,8 @@ public partial class Studio : Window
         }
         if (index == 1 && scanStage == 0 && job == null && items.Count > 0) ShowScanStage(1);
         if (index == 1 && items.Count == 0 && job == null && scanStage != 0) ShowScanStage(source == null ? 0 : 1);
-        Guide.Text = $"Харагдац     {(dark ? "Бараан" : "Цайвар")}\nСекторын хэмжээ     {sector} байт\nЭх файл     Зөвхөн унших\nЗураг үзэх хязгаар     16 MiB, 24 мегапиксел";
+        UpdateSteps();
+        Guide.Text = $"Харагдац     {(dark ? "Бараан" : "Цайвар")}\nСекторын хэмжээ     {sector} байт\nЭх файл     Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй\nЗураг үзэх хязгаар     16 MiB, 24 мегапиксел";
         ToolsSource.Text = source == null ? "Эх үүсвэр сонгоогүй" : source.DisplayName;
         Update();
     }
@@ -1052,6 +1064,8 @@ public partial class Studio : Window
         ReadOkPill.Text = $"✓ {FormatBytes(readBytes)} уншсан";
         ReadBadPill.Text = $"! {bad} алдаатай";
         CapPill.Visibility = capped ? Visibility.Visible : Visibility.Collapsed;
+        RefreshCategoryChips();
+        UpdateSteps();
         NtCount.Text = $"{ntItems.Count} бүртгэл";
         FatCount.Text = $"{fatItems.Count} бүртгэл";
         ImageDisk.IsEnabled = idle && has;
@@ -1073,6 +1087,8 @@ public partial class Studio : Window
     {
         var h = (Hit)obj;
         if (Groups.SelectedIndex > 0 && (folders ? h.Folder : h.Kind) != (string)Groups.SelectedItem) return false;
+        if (category != "Бүгд" && CategoryOf(h) != category) return false;
+        if (intactOnly && !IsIntact(h)) return false;
         return (h.Name + " " + h.Folder + " " + h.Kind + " " + h.Offset).Contains(Search.Text.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1265,7 +1281,8 @@ public partial class Studio : Window
             int found = root.TryGetProperty("items_found", out var it) ? it.GetInt32() : items.Count;
             double rate = root.TryGetProperty("rate_mb_s", out var rt) && rt.ValueKind == JsonValueKind.Number ? rt.GetDouble() : 0;
             readBytes = scanned;
-            bool known = total > 0 && root.TryGetProperty("percent", out var pct) && pct.ValueKind == JsonValueKind.Number;
+            JsonElement pct = default;
+            bool known = total > 0 && root.TryGetProperty("percent", out pct) && pct.ValueKind == JsonValueKind.Number;
             if (known)
             {
                 progressKnown = true;
@@ -1396,6 +1413,90 @@ public partial class Studio : Window
     {
         b.SetResourceReference(BackgroundProperty, on ? "NavActive" : "Ice");
         b.SetResourceReference(ForegroundProperty, on ? "Blue" : "Ink");
+    }
+
+    void BuildCategoryChips()
+    {
+        CategoryBar.Children.Clear();
+        foreach (var name in new[] { "Бүгд", "Зураг", "Видео", "Баримт", "Архив", "Устгасан" })
+        {
+            var chip = name;
+            var button = new Button { Margin = new Thickness(0, 0, 8, 8), Padding = new Thickness(10, 6, 10, 6), MinHeight = 36, Tag = chip };
+            button.Click += (_, _) => { category = chip; view.Refresh(); RefreshCategoryChips(); };
+            CategoryBar.Children.Add(button);
+        }
+        RefreshCategoryChips();
+    }
+
+    void RefreshCategoryChips()
+    {
+        foreach (var child in CategoryBar.Children.OfType<Button>())
+        {
+            var name = (string)child.Tag;
+            int count = name == "Бүгд" ? items.Count : items.Count(h => CategoryOf(h) == name);
+            var line = new StackPanel { Orientation = Orientation.Horizontal };
+            var icon = new System.Windows.Shapes.Path
+            {
+                Data = name switch
+                {
+                    "Зураг" => Icons.Photo,
+                    "Видео" => Icons.Video,
+                    "Баримт" => Icons.Pdf,
+                    "Архив" => Icons.Zip,
+                    "Устгасан" => Icons.Folder,
+                    _ => Icons.Search
+                },
+                Width = 14, Height = 14, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center
+            };
+            icon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, name == category ? "Blue" : "Mute");
+            line.Children.Add(icon);
+            line.Children.Add(new TextBlock { Text = $"{name}  {count}", VerticalAlignment = VerticalAlignment.Center, FontSize = 13 });
+            child.Content = line;
+            Mark(child, name == category);
+        }
+    }
+
+    static string CategoryOf(Hit h)
+    {
+        if (!string.IsNullOrEmpty(h.FsKind) || h.CanRecover) return "Устгасан";
+        var k = h.Kind.ToUpperInvariant();
+        if (k is "JPEG" or "JPG" or "JPE" or "PNG" or "GIF" or "GIF87A" or "GIF89A" or "BMP" or "TIFF" or "TIFF-LE" or "TIFF-BE" or "WEBP" or "CR2" or "CR3" or "NEF" or "ARW" or "DNG" or "RAF") return "Зураг";
+        if (k is "MP4" or "MOV" or "AVI" or "MKV" or "WEBM" or "EBML" or "M4V" or "MP4-ISOM" or "MP4-MP42" or "MP4-MP41" or "WAV" or "MP3" or "FLAC" or "M4A") return "Видео";
+        if (k is "PDF" or "DOCX" or "XLSX" or "PPTX" or "SQLITE") return "Баримт";
+        if (k is "ZIP" or "7Z" or "RAR" or "RAR4" or "RAR5") return "Архив";
+        return "Бүгд";
+    }
+
+    static bool IsIntact(Hit h) => h.SizeBytes > 0 || h.State is "Шалгасан" or "Бүрэн" or "Хадгалсан";
+
+    void UpdateSteps()
+    {
+        int step = page == 0 ? 1 : page == 1 && scanStage >= 2 ? 3 : 2;
+        void Paint(Border border, TextBlock text, bool on)
+        {
+            border.Background = on ? (Brush)FindResource("NavActive") : Brushes.Transparent;
+            text.Foreground = on ? (Brush)FindResource("Blue") : (Brush)FindResource("Mute");
+        }
+        Paint(Step1, Step1Text, step == 1);
+        Paint(Step2, Step2Text, step == 2);
+        Paint(Step3, Step3Text, step == 3);
+    }
+
+    void OpenRecoveredFolder()
+    {
+        if (string.IsNullOrWhiteSpace(lastExportFolder))
+        {
+            Status.Text = "Сэргээсэн хавтас олдсонгүй.";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", lastExportFolder) { UseShellExecute = true });
+        }
+        catch (Exception e)
+        {
+            Status.Text = "Хавтас нээж чадсангүй. " + e.Message;
+        }
     }
 
     internal async Task Smoke()
