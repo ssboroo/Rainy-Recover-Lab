@@ -12,6 +12,7 @@ public sealed class Hit : INotifyPropertyChanged
     public long Offset { get; init; } = -1;
     public long Record { get; init; } = -1;
     public int Partition { get; init; } = -1;
+    public string Integrity { get; set; } = "";
     public bool CheckedExtent { get; set; }
     public string Category => Studio.CategoryOfKind(Kind);
     public bool Deleted { get; init; }
@@ -19,8 +20,11 @@ public sealed class Hit : INotifyPropertyChanged
     public long SizeBytes { get; set; }
     public string State { get; set; } = "Илэрсэн";
     public string FsKind { get; init; } = "";
-    public bool CanSave => Offset >= 0;
-    public bool CanRecover => Record >= 0 || Entry >= 0;
+    public bool HasOffset => Offset >= 0;
+    public bool CanSave => HasOffset && Studio.SupportsExport(Kind);
+    public string FragmentMap { get; set; } = "";
+    public bool IsFragmented => FragmentMap.Length > 0;
+    public bool CanRecover => Record >= 0 || (Entry >= 0 && Kind.ToUpperInvariant() is "JPG" or "JPE" or "PNG" or "ZIP" or "WAV" or "AVI");
     public bool CanSelect => CanSave || CanRecover;
     public string OffsetText => Offset >= 0 ? $"0x{Offset:X8}" : Entry >= 0 ? Entry.ToString() : Record >= 0 ? Record.ToString() : "—";
     public Geometry Icon => Icons.ForKind(Kind);

@@ -17,7 +17,7 @@ public partial class Studio
             items = hits.Select(h => new
             {
                 name = h.Name, folder = h.Folder, kind = h.Kind, size = h.SizeBytes,
-                offset = h.Offset, fs = h.FsKind, record = h.Record, entry = h.Entry, partition = h.Partition
+                offset = h.Offset, fs = h.FsKind, record = h.Record, entry = h.Entry, partition = h.Partition, map = h.FragmentMap
             })
         };
         var data = JsonSerializer.SerializeToUtf8Bytes(payload);
@@ -67,12 +67,15 @@ public partial class Studio
                 "NTFS" or "exFAT" or "ext4" => offset == -1 && entry == -1 && rec >= 0,
                 _ => false
             };
-            if (!valid) throw Invalid();
+            string map = version == 2 && row.TryGetProperty("map", out _) ? Field(row, "map") : "";
+            if (!valid || (map.Length > 0 && (fs != "" || !CanReassemble(kind) ||
+                    !ValidParts(map, offset, size, src.SizeBytes)))) throw Invalid();
             rows.Add(new Hit
             {
                 Name = name, Folder = parent, Kind = kind, FsKind = fs, Offset = offset, Entry = entry, Record = rec,
                 Partition = part, SizeBytes = size, Size = size == 0 ? "—" : FormatBytes(size),
-                State = fs == "" ? "Илэрсэн" : "Устгасан", Deleted = fs != ""
+                FragmentMap = map, State = fs != "" ? "Устгасан" : map.Length > 0 ? "Дахин шалгах" :
+                    SupportsExport(kind) ? "Илэрсэн" : "Зөвхөн үзэх", Deleted = fs != ""
             });
         }
         return rows;
@@ -121,7 +124,7 @@ public partial class Studio
             ClearResults();
             foreach (var row in rows)
             {
-                if (row.CanSave) _ = CarveName(row.Kind);
+                if (row.HasOffset) _ = CarveName(row.Kind);
                 Add(row);
             }
             ShowPage(1);

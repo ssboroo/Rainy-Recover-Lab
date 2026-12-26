@@ -423,6 +423,37 @@ pub(crate) mod win {
         fs::remove_dir_all(dir)
     }
 
+    #[cfg(test)]
+    mod ntfs_fixture {
+        include!("../tests/support/ntfs.rs");
+    }
+
+    #[test]
+    fn write_and_reread_deleted_ntfs_resident_nonresident_and_attribute_list() -> io::Result<()> {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("rainy-ntfs-output-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("deleted.img");
+        let image = ntfs_fixture::build_ntfs();
+        fs::write(&path, &image)?;
+        for (record, name, expected) in [
+            (7, "note.TXT", &b"hello"[..]),
+            (8, "blob.BIN", &b"0123456789abcdefghij"[..]),
+            (9, "list.DAT", &b"ATTRLISTDATA"[..]),
+        ] {
+            let src = BlockSource::open(&path, true)?;
+            let mut file = crate::fs_recover::ntfs(src, 0, image.len() as u64, record)?;
+            assert!(file.complete);
+            assert_eq!(file.name, name);
+            let dest = dir.join(format!("Rainy-{}", crate::payload::safe_name(&file.name)));
+            publish_stream(dest.to_str().unwrap(), &mut file.payload, file.size)?;
+            assert_eq!(fs::read(&dest)?, expected);
+        }
+        assert_eq!(fs::read(&path)?, image);
+        assert_eq!(fs::read_dir(&dir)?.count(), 4);
+        fs::remove_dir_all(dir)
+    }
+
     #[test]
     fn same_drive_refused_before_publish() {
         let exe = std::env::current_exe().unwrap();

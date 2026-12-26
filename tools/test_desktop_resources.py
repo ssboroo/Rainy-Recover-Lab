@@ -46,6 +46,12 @@ class DesktopResources(unittest.TestCase):
         used = set(re.findall(r"\{x:Static local:Icons\.(\w+)\}", self.markup))
         self.assertEqual(used - icons, set())
 
+    def test_export_kinds_match_engine(self):
+        rust = (DESKTOP.parent / "src" / "carve.rs").read_text(encoding="utf-8")
+        kinds = rust.split("pub const EXPORTABLE:", 1)[1].split("];", 1)[0]
+        desktop = self.code.split("HashSet<string> ExportKinds =", 1)[1].split("};", 1)[0]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', kinds)), set(re.findall(r'"([^"]+)"', desktop)))
+
     def test_event_sources(self):
         events = "Click|Checked|Unchecked|SelectionChanged|TextChanged|SizeChanged|PreviewKeyDown"
         wired = re.findall(r"\b([A-Z]\w*)\.(?:" + events + r")\s*\+=", self.code)

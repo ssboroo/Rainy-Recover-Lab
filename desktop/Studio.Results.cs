@@ -240,7 +240,7 @@ public partial class Studio
     void Add(Hit h)
     {
         if (items.Count >= MaxRows) { capped = true; return; }
-        if (h.CanSave) byOffset[h.Offset] = h;
+        if (h.HasOffset) byOffset[h.Offset] = h;
         totals[h.Category] = totals.GetValueOrDefault(h.Category) + 1;
         if (knownFolders.Add(h.Folder)) folders.Add(h.Folder);
         long accounted = -1;

@@ -619,7 +619,7 @@ public partial class Studio : Window
         Update();
         try
         {
-            foreach (var chunk in targets.Where(h => h.CanSave).Chunk(4096))
+            foreach (var chunk in targets.Where(h => h.CanSave && !h.IsFragmented).Chunk(4096))
             {
                 if (cancel.IsCancellationRequested) break;
                 string payload = string.Join("\n", chunk.Select(h => Canonical(h.Kind) + " " + h.Offset));
@@ -630,14 +630,10 @@ public partial class Studio : Window
                     break;
                 }
             }
-            foreach (var h in targets.Where(x => x.CanRecover))
+            foreach (var h in targets.Where(x => x.CanRecover || x.IsFragmented))
             {
                 if (cancel.IsCancellationRequested) break;
-                int part = h.Partition;
-                string[] args = h.FsKind == "NTFS" ? SourceArgs(["--ntfs-recover", h.Record.ToString(), destLetter], part >= 0, part)
-                    : h.FsKind == "exFAT" ? SourceArgs(["--exfat-recover", h.Record.ToString(), destLetter], part >= 0, part)
-                    : h.FsKind == "ext4" ? SourceArgs(["--ext4-recover", h.Record.ToString(), destLetter], part >= 0, part)
-                    : SourceArgs(["--fat-chain", h.Entry.ToString(), destLetter], part >= 0, part);
+                var args = RecoveryArgs(h, destLetter);
                 int rc = await Run(args);
                 if (rc == 0) { h.State = "Хадгалсан"; h.Chosen = false; saved++; }
                 else if (!cancel.IsCancellationRequested) { h.State = "Хадгалаагүй"; h.Notify(); failed++; }
@@ -700,13 +696,41 @@ public partial class Studio : Window
         return true;
     }
 
+    string[] RecoveryArgs(Hit h, string destination)
+    {
+        if (h.IsFragmented)
+            return ["--fragments", Canonical(h.Kind), h.FragmentMap, destination, source!.Path];
+        string command = h.FsKind switch
+        {
+            "NTFS" => "--ntfs-recover", "exFAT" => "--exfat-recover",
+            "ext4" => "--ext4-recover", "FAT32" => "--fat-chain",
+            _ => throw new InvalidDataException("Файлын систем тодорхойгүй байна.")
+        };
+        long id = h.FsKind == "FAT32" ? h.Entry : h.Record;
+        return SourceArgs([command, id.ToString(), destination], h.Partition >= 0, h.Partition);
+    }
+
     async Task VerifySelected()
     {
         var h = Table.SelectedItem as Hit;
-        if (!Idle || guard == null || source == null || h == null || !h.CanSave) return;
-        int rc = await Run(["--verify", Canonical(h.Kind), h.Offset.ToString(), source.Path], null, h);
-        if (rc != 0) { h.State = "Батлаагүй"; h.CheckedExtent = false; h.Notify(); }
+        if (!Idle || guard == null || source == null || h == null || !h.CanSelect) return;
+        h.CheckedExtent = false;
+        h.Integrity = "";
+        string[] args = h.IsFragmented || h.CanRecover
+            ? RecoveryArgs(h, "CHECK")
+            : ["--verify", Canonical(h.Kind), h.Offset.ToString(), source.Path];
+        int rc = await Run(args, null, h);
+        if (rc != 0 || !h.CheckedExtent)
+        {
+            h.State = h.Integrity == "allocated" ? "Давхцалтай" : "Батлаагүй";
+            h.CheckedExtent = false;
+        }
+        if (rc == 0 && h.CanRecover)
+            Status.Text = h.CheckedExtent ? "Өгөгдлийг уншлаа. Эх агуулга өөрчлөгдсөн эсэхийг батлах боломжгүй." :
+                "Өгөгдлийг бүрэн батлах боломжгүй. Файлын мэдээллийг шалгана уу.";
+        h.Notify();
         if (intactOnly) ApplyFilters();
+        if (Table.SelectedItem == h) await Describe();
     }
 
     static string Canonical(string kind) => kind switch
@@ -752,9 +776,15 @@ public partial class Studio : Window
 
     async Task ReassembleSelected()
     {
-        if (source == null || Table.SelectedItem is not Hit h || !h.CanSave) return;
-        ShowPage(2);
-        await Run(["--reassemble", Canonical(h.Kind), h.Offset.ToString(), "CHECK", source.Path]);
+        if (!Idle || source == null || Table.SelectedItem is not Hit h || !h.CanSave || !CanReassemble(h.Kind)) return;
+        int rc = await Run(["--reassemble", Canonical(h.Kind), h.Offset.ToString(), "CHECK", source.Path]);
+        if (rc == 0)
+        {
+            ShowPage(1);
+            if (intactOnly) ApplyFilters();
+            Status.Text = h.IsFragmented ? "Хэсгүүдийг холбоод бүтцийг шалгалаа. Файлаа сонгон сэргээнэ үү." :
+                "Файл залгаа байрлалтай байна.";
+        }
     }
 
     async Task CloneDisk()
@@ -786,8 +816,27 @@ public partial class Studio : Window
         Detail.Text = $"{h.Kind}   ·   {h.Size}\n\nАнхны зам\n{h.Folder}";
         if (h.FsKind != "") Detail.Text += $"\n\n{h.FsKind}   ·   № {h.OffsetText}";
         if (h.Partition >= 0) Detail.Text += $"\nХуваалт {h.Partition}";
-        if (!h.CanSave) { Detail.Text += "\n\nФайлын бүртгэл. Өгөгдлийн байрлал батлагдаагүй."; return; }
+        if (!h.HasOffset)
+        {
+            Detail.Text += "\n\n" + (h.Integrity switch
+            {
+                "allocated" => "Зарим хэсгийг дахин ашиглаж байна. Өөр файлын өгөгдөл орсон байж болно.",
+                "resident" => "Файлын бүртгэлээс агуулгыг уншлаа.",
+                "free" => "Өгөгдлийг уншлаа. Секторууд чөлөөтэй байна.",
+                "partial" => "Зарим хэсэг дутуу байна.",
+                _ when h.CheckedExtent => "Өгөгдлийг уншлаа. Эх агуулгыг батлаагүй.",
+                _ when !h.CanRecover => "Энэ бүртгэлээс шууд сэргээх боломжгүй. Гүн хайлт хийж үзнэ үү.",
+                _ => "«Файл шалгах» товчоор өгөгдлийг унших боломжтой эсэхийг шалгана уу."
+            });
+            return;
+        }
         Detail.Text += $"\n\nБайт хаяг   {h.Offset:N0}   ({h.OffsetText})";
+        if (h.IsFragmented)
+        {
+            Detail.Text += $"\n\n{h.FragmentMap.Count(c => c == ',') + 1} хэсэгтэй. Сэргээх үед хэсгүүдийг нэгтгэж, файлын бүтцийг дахин шалгана.";
+            return;
+        }
+        if (!h.CanSave) Detail.Text += "\n\nЭнэ төрлийн файлыг байт хаягаар сэргээх боломжгүй.";
         var token = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         preview = token;
         try
@@ -880,7 +929,8 @@ public partial class Studio : Window
         Open.IsEnabled = RefreshDisks.IsEnabled = VolumeList.IsEnabled = DiskList.IsEnabled = idle;
         DeepScan.IsEnabled = ImageDisk.IsEnabled = Ext4Scan.IsEnabled = Geometry.IsEnabled = ToolJournal.IsEnabled = idle && has;
         Export.IsEnabled = idle && has && selected > 0;
-        Verify.IsEnabled = ToolVerify.IsEnabled = Reassemble.IsEnabled = idle && has && Table.SelectedItem is Hit { CanSave: true };
+        Verify.IsEnabled = ToolVerify.IsEnabled = idle && has && Table.SelectedItem is Hit { CanSelect: true };
+        Reassemble.IsEnabled = Verify.IsEnabled && Table.SelectedItem is Hit { CanSave: true } candidate && CanReassemble(candidate.Kind);
         ThreadsAuto.IsEnabled = Threads1.IsEnabled = Threads2.IsEnabled = Threads4.IsEnabled = Threads8.IsEnabled = idle;
         Table.IsEnabled = Tiles.IsEnabled = !recovering;
         Repair.IsEnabled = RepairExport.IsEnabled = Elevate.IsEnabled = idle;
@@ -890,7 +940,7 @@ public partial class Studio : Window
         RefreshResults();
     }
 
-    string Selection() => string.Join("\n", items.Where(h => h.Chosen && h.CanSave).Select(h => Canonical(h.Kind) + " " + h.Offset));
+    string Selection() => string.Join("\n", items.Where(h => h.Chosen && h.CanSave && !h.IsFragmented).Select(h => Canonical(h.Kind) + " " + h.Offset));
 
     void Append(string line)
     {
@@ -972,13 +1022,13 @@ public partial class Studio : Window
                         hit.Size = FormatBytes(loadedSize);
                     }
                     if (f.Length >= 5) hit.State = f[4];
+                    if (!hit.CanSave) hit.State = "Зөвхөн үзэх";
                     Add(hit);
                 }
                 return;
-            case "reassembled" when f.Length >= 5 && long.TryParse(f[1], out var start):
-                if (!byOffset.ContainsKey(start))
-                    Add(new Hit { Offset = start, Kind = f[2], Name = CarveName(f[2]), Size = long.TryParse(f[4], out var n) ? FormatBytes(n) : "—", SizeBytes = n, State = "Нэгтгэсэн" });
-                break;
+            case "reassembled" when operation is "--smart-carve" or "--reassemble":
+                ReceiveAssembly(f);
+                return;
             case "bad" when f.Length >= 3 && long.TryParse(f[1], out var badAt) && long.TryParse(f[2], out var badLen):
                 bad++;
                 badRegions.Add(new BadRegion { Start = badAt, Length = badLen });
@@ -996,7 +1046,7 @@ public partial class Studio : Window
                 receipts.Reused(reusedAt);
                 return;
             case "recovered-candidate" when recovering && operation is ("--ntfs-recover" or "--exfat-recover" or "--ext4-recover") && f.Length == 4:
-            case "assembled-candidate" when recovering && operation == "--fat-chain" && f.Length == 3:
+            case "assembled-candidate" when recovering && operation is ("--fat-chain" or "--fragments") && f.Length == 3:
                 receipts.Created(f[1]);
                 return;
             case "exported-candidate" when operation == "--export-batch" && f.Length == 4:
@@ -1028,6 +1078,20 @@ public partial class Studio : Window
                     fail.Notify();
                 }
                 break;
+            case "recovered" when check != null && check.CanRecover && f.Length == 6 && f[1] == check.FsKind &&
+                    f[4].StartsWith("integrity=", StringComparison.Ordinal) && long.TryParse(f[3], out var recoveredSize) && recoveredSize >= 0:
+                check.Integrity = f[4][10..];
+                check.CheckedExtent = f[5] == "complete" && check.Integrity is not ("partial" or "allocated");
+                check.SizeBytes = recoveredSize;
+                check.Size = FormatBytes(recoveredSize);
+                check.State = check.CheckedExtent ? "Уншигдсан" : "Батлаагүй";
+                return;
+            case "assembled" when check != null && (check.IsFragmented || check.FsKind == "FAT32") &&
+                    f.Length == 3 && long.TryParse(f[2], out var assembledSize) && assembledSize > 0 &&
+                    assembledSize == check.SizeBytes:
+                check.CheckedExtent = true;
+                check.State = "Нэгтгэсэн";
+                return;
             case "readable" when check != null && f.Length == 4 && long.TryParse(f[3], out var size):
                 check.Size = FormatBytes(size); check.SizeBytes = size; check.State = "Шалгасан"; check.CheckedExtent = true; check.Notify();
                 if (Table.SelectedItem == check)
@@ -1248,6 +1312,7 @@ public partial class Studio : Window
             Receive("exported-candidate\tD:\\Rainy-000000000000001E.jpeg\t28\tdisk=2", null);
             if (saved != 1 || selected != 1 || items[1].State != "Хадгалсан" || Selection() != "JPEG 1")
                 throw new Exception("retry selection");
+            await CheckFragments();
             guard?.Dispose(); guard = null;
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(BitmapSource.Create(2, 2, 96, 96, PixelFormats.Bgra32,
@@ -1267,6 +1332,7 @@ public partial class Studio : Window
             operation = "--ext4-deleted";
             Receive("12\t21\t1\tfree\textent.txt\textent.txt", null);
             if (!items.Any(h => h.Name == "extent.txt" && h.FsKind == "ext4")) throw new Exception("ext4 UI");
+            await CheckDeletedFile(path);
             CheckWorkspace();
             Theme(false);
             ShowPage(2); ShowPage(3); ShowPage(0);
