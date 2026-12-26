@@ -214,21 +214,23 @@ fn windows_letters() -> std::collections::BTreeMap<u32, Vec<char>> {
 }
 
 #[cfg(windows)]
-fn probe_windows_disk(id: u32, letters: &std::collections::BTreeMap<u32, Vec<char>>) -> io::Result<Option<DiskRow>> {
+fn probe_windows_disk(id: u32, letters: &std::collections::BTreeMap<u32, Vec<char>>) -> io::Result<(Option<DiskRow>, bool)> {
     let path = format!(r"\\.\PhysicalDrive{id}");
+    let mut denied = false;
     let file = match crate::source::win::open_readonly(&path) {
         Ok(f) => f,
         Err(e) if e.raw_os_error() == Some(2) || e.kind() == io::ErrorKind::NotFound => {
-            return Ok(None);
+            return Ok((None, false));
         }
         Err(e) if crate::source::is_access_denied(&e) => {
-            // Fall back to a metadata-only handle so listing still works, then
-            // report elevation guidance to the caller.
+            // Fall back to a metadata-only handle so listing still works, but
+            // never hide the access-denied condition from the caller.
+            denied = true;
             match crate::source::win::open_query(&path) {
                 Ok(f) => f,
-                Err(e2) if e2.raw_os_error() == Some(2) => return Ok(None),
+                Err(e2) if e2.raw_os_error() == Some(2) => return Ok((None, true)),
                 Err(_) => {
-                    return Ok(Some(DiskRow {
+                    return Ok((Some(DiskRow {
                         disk_number: id.to_string(),
                         device_path: path,
                         size_bytes: 0,
@@ -239,11 +241,11 @@ fn probe_windows_disk(id: u32, letters: &std::collections::BTreeMap<u32, Vec<cha
                         offline: false,
                         model: "access_denied".into(),
                         drive_letters: "-".into(),
-                    }));
+                    }), true));
                 }
             }
         }
-        Err(_) => return Ok(None),
+        Err(_) => return Ok((None, false)),
     };
     let (size, sector) = crate::source::windows_geometry_ex(&file).unwrap_or((0, 512));
     let mut read_only = false;
@@ -273,7 +275,7 @@ fn probe_windows_disk(id: u32, letters: &std::collections::BTreeMap<u32, Vec<cha
                 .join(",")
         })
         .unwrap_or_else(|| "-".into());
-    Ok(Some(DiskRow {
+    Ok((Some(DiskRow {
         disk_number: id.to_string(),
         device_path: path,
         size_bytes: size,
@@ -284,7 +286,7 @@ fn probe_windows_disk(id: u32, letters: &std::collections::BTreeMap<u32, Vec<cha
         offline,
         model,
         drive_letters,
-    }))
+    }), denied))
 }
 
 #[cfg(windows)]
@@ -294,13 +296,17 @@ fn windows_enumerate() -> io::Result<(Vec<DiskRow>, bool)> {
     let mut denied = false;
     for id in 0..32 {
         match probe_windows_disk(id, &letters) {
-            Ok(Some(row)) => {
-                if row.model == "access_denied" {
+            Ok((Some(row), access_denied)) => {
+                if access_denied || row.model == "access_denied" {
                     denied = true;
                 }
                 rows.push(row);
             }
-            Ok(None) => {}
+            Ok((None, access_denied)) => {
+                if access_denied {
+                    denied = true;
+                }
+            }
             Err(e) if crate::source::is_access_denied(&e) => {
                 denied = true;
             }

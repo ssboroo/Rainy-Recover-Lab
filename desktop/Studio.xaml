@@ -1,7 +1,7 @@
 <Window x:Class="RainyRecoverLab.Studio"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Rainy Recover Lab" Width="1360" Height="860" MinWidth="1100" MinHeight="700"
+        Title="Rainy Recover Lab" Width="1180" Height="740" MinWidth="960" MinHeight="640"
         WindowStartupLocation="CenterScreen" Background="{DynamicResource Paper}" Foreground="{DynamicResource Ink}"
         FontFamily="Segoe UI Variable, Segoe UI" FontSize="15" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Window.Resources>
@@ -18,6 +18,8 @@
     <SolidColorBrush x:Key="WarnInk" Color="#894500"/>
     <SolidColorBrush x:Key="ErrBg" Color="#FFF0F2"/>
     <SolidColorBrush x:Key="ErrInk" Color="#AE243B"/>
+    <SolidColorBrush x:Key="OkBg" Color="#E5F7EC"/>
+    <SolidColorBrush x:Key="OkInk" Color="#0F7A3A"/>
     <SolidColorBrush x:Key="ReadOk" Color="#1257DB"/>
     <SolidColorBrush x:Key="ReadBad" Color="#D97706"/>
     <SolidColorBrush x:Key="ReadWait" Color="#D5E3F6"/>
@@ -37,8 +39,8 @@
       <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
       <Setter Property="Background" Value="{DynamicResource Ice}"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="MinHeight" Value="42"/>
-      <Setter Property="Padding" Value="16,8"/>
+      <Setter Property="MinHeight" Value="40"/>
+      <Setter Property="Padding" Value="14,8"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="FontSize" Value="14"/>
       <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
@@ -99,7 +101,7 @@
     </Style>
     <Style TargetType="TextBox">
       <Setter Property="Padding" Value="12,8"/>
-      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="MinHeight" Value="40"/>
       <Setter Property="Background" Value="{DynamicResource Paper}"/>
       <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource Mist}"/>
@@ -107,7 +109,7 @@
       <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     </Style>
     <Style TargetType="ComboBox">
-      <Setter Property="MinHeight" Value="42"/>
+      <Setter Property="MinHeight" Value="40"/>
       <Setter Property="Padding" Value="8,4"/>
       <Setter Property="Background" Value="{DynamicResource Paper}"/>
       <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
@@ -118,19 +120,19 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Mist}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CornerRadius" Value="10"/>
-      <Setter Property="Padding" Value="22"/>
-      <Setter Property="Margin" Value="0,0,0,16"/>
+      <Setter Property="Padding" Value="16"/>
+      <Setter Property="Margin" Value="0,0,0,12"/>
     </Style>
     <Style x:Key="PaperCard" TargetType="Border" BasedOn="{StaticResource Card}">
       <Setter Property="Background" Value="{DynamicResource Paper}"/>
     </Style>
     <Style x:Key="Title" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="30"/>
+      <Setter Property="FontSize" Value="26"/>
       <Setter Property="FontWeight" Value="Bold"/>
       <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
     </Style>
     <Style x:Key="Heading" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="19"/>
+      <Setter Property="FontSize" Value="18"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
       <Setter Property="Margin" Value="0,0,0,8"/>
@@ -163,8 +165,12 @@
       <Setter Property="CanUserAddRows" Value="False"/>
       <Setter Property="CanUserDeleteRows" Value="False"/>
       <Setter Property="SelectionMode" Value="Single"/>
-      <Setter Property="RowHeight" Value="44"/>
+      <Setter Property="RowHeight" Value="40"/>
       <Setter Property="FontSize" Value="13"/>
+      <Setter Property="EnableRowVirtualization" Value="True"/>
+      <Setter Property="EnableColumnVirtualization" Value="True"/>
+      <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+      <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
     </Style>
     <Style TargetType="DataGridColumnHeader">
       <Setter Property="Background" Value="{DynamicResource Ice}"/>
@@ -185,9 +191,9 @@
   </Window.Resources>
 
   <DockPanel>
-    <Border DockPanel.Dock="Left" Width="220" Background="{DynamicResource Ice}" BorderBrush="{DynamicResource Mist}" BorderThickness="0,0,1,0" Padding="16,20">
+    <Border DockPanel.Dock="Left" Width="220" Background="{DynamicResource Ice}" BorderBrush="{DynamicResource Mist}" BorderThickness="0,0,1,0" Padding="16,18">
       <DockPanel>
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,24">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,20">
           <Viewbox Width="32" Height="32">
             <Canvas Width="32" Height="32">
               <Path x:Name="LogoFill" Fill="{DynamicResource Blue}" Data="M16,2.2 C16,2.2 6.2,13.4 6.2,19.4 C6.2,24.8 10.6,29.2 16,29.2 C21.4,29.2 25.8,24.8 25.8,19.4 C25.8,13.4 16,2.2 16,2.2 Z"/>
@@ -197,7 +203,7 @@
           </Viewbox>
           <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
             <TextBlock Text="Rainy Recover Lab" FontSize="14" FontWeight="Bold" TextWrapping="Wrap"/>
-            <TextBlock Text="Офлайн лаборатори" Style="{StaticResource Caption}"/>
+            <TextBlock Text="ЗАГВАР 1.0" Style="{StaticResource Caption}"/>
           </StackPanel>
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="4,12,4,0">
@@ -222,531 +228,284 @@
       </DockPanel>
     </Border>
 
-    <DockPanel Margin="24,20,24,16">
-      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+    <DockPanel Margin="18,14,18,12">
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
         <TextBlock x:Name="TitleText" Style="{StaticResource Title}" VerticalAlignment="Center"/>
       </DockPanel>
-      <Border DockPanel.Dock="Top" Style="{StaticResource PaperCard}" Padding="12,10" Margin="0,0,0,16">
-        <UniformGrid x:Name="StepBar" Columns="3">
-          <Border x:Name="Step1" CornerRadius="10" Padding="10,6" Margin="0,0,8,0">
-            <TextBlock x:Name="Step1Text" Text="1. Эх үүсвэр сонгох" FontWeight="SemiBold" FontSize="13"/>
-          </Border>
-          <Border x:Name="Step2" CornerRadius="10" Padding="10,6" Margin="0,0,8,0">
-            <TextBlock x:Name="Step2Text" Text="2. Хайх ба Урьдчилан харах" FontWeight="SemiBold" FontSize="13"/>
-          </Border>
-          <Border x:Name="Step3" CornerRadius="10" Padding="10,6">
-            <TextBlock x:Name="Step3Text" Text="3. Өөр диск рүү сэргээх" FontWeight="SemiBold" FontSize="13"/>
-          </Border>
-        </UniformGrid>
-      </Border>
       <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
         <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}" Text="Rainy Studio · Арилжааны хувилбар · Зөөврийн багц" VerticalAlignment="Center"/>
-        <TextBlock Style="{StaticResource Caption}" Text="Офлайн  ·  Мэдээлэл цуглуулахгүй" VerticalAlignment="Center"/>
+        <TextBlock Style="{StaticResource Caption}" Text="Офлайн  ·  Зөвхөн унших горим" VerticalAlignment="Center"/>
       </DockPanel>
-      <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+      <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
         <Button x:Name="Stop" DockPanel.Dock="Right" Content="Зогсоох"/>
-        <TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Style="{StaticResource Caption}" Text="Физик диск эсвэл дүрс файл сонгоно уу."/>
+        <TextBlock x:Name="Status" VerticalAlignment="Center" TextWrapping="Wrap" Style="{StaticResource Caption}" Text="Диск сонгоод «Хайлт эхлүүлэх» дарна уу."/>
       </DockPanel>
       <ProgressBar x:Name="Progress" DockPanel.Dock="Bottom" Height="6" Maximum="1000" Margin="0,8,0,0"
                    Background="{DynamicResource Mist}" Foreground="{DynamicResource Blue}" BorderThickness="0"/>
 
       <Grid>
-        <!-- 1. Эх үүсвэр -->
         <ScrollViewer x:Name="Home" VerticalScrollBarVisibility="Auto">
           <StackPanel>
-            <Border Style="{StaticResource Card}">
-              <StackPanel>
-                <DockPanel Margin="0,0,0,12">
-                  <Button x:Name="RefreshDisks" DockPanel.Dock="Right" Content="Шинэчлэх"/>
-                  <StackPanel>
-                    <TextBlock Text="01  /  ФИЗИК ДИСК" Style="{StaticResource Caption}" FontWeight="SemiBold" Foreground="{DynamicResource Blue}"/>
-                    <TextBlock Text="Холбогдсон дискийг зөвхөн унших горимоор сонгоно" Style="{StaticResource Heading}" Margin="0,4,0,0"/>
-                    <TextBlock Style="{StaticResource Caption}" Text="Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй." Margin="0,4,0,0"/>
-                  </StackPanel>
-                </DockPanel>
-                <Border x:Name="HealthBanner" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,6" Visibility="Collapsed" Margin="0,0,0,12">
-                  <TextBlock x:Name="HealthBannerText" Foreground="{DynamicResource WarnInk}" TextWrapping="Wrap"/>
-                </Border>
-                <DockPanel x:Name="AdminNotice" Visibility="Collapsed" Margin="0,0,0,12">
-                  <Button x:Name="Elevate" DockPanel.Dock="Right" Content="Администратор эрхээр дахин нээх"/>
-                  <TextBlock Style="{StaticResource Caption}" Foreground="{DynamicResource WarnInk}" VerticalAlignment="Center"
-                             Text="Хандах эрх хүрэлцсэнгүй — Администратор эрхээр ажиллуулна уу"/>
-                </DockPanel>
-                <StackPanel x:Name="DiskList"/>
-                <TextBlock x:Name="DiskEmpty" Style="{StaticResource Caption}" Text="Физик диск олдсонгүй. Шинэчлэх эсвэл доорх дугаараар шалгана уу." Margin="0,8,0,12"/>
-                <WrapPanel>
-                  <TextBlock Text="Диск №" VerticalAlignment="Center" Margin="0,0,8,0" Style="{StaticResource Body}"/>
-                  <TextBox x:Name="Disk" Width="72" Text="0" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
-                  <Button x:Name="Probe" Content="Шалгах" Margin="0,0,8,0"/>
-                  <Button x:Name="ShowParts" Content="Хуваалт харах"/>
-                </WrapPanel>
-                <TextBlock x:Name="ProbeWhy" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
-              </StackPanel>
+            <DockPanel x:Name="AdminNotice" Visibility="Collapsed" Margin="0,0,0,12">
+              <Button x:Name="Elevate" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Администратораар дахин нээх"/>
+              <Border Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="12,8" Margin="0,0,12,0">
+                <TextBlock Foreground="{DynamicResource WarnInk}" TextWrapping="Wrap" VerticalAlignment="Center"
+                           Text="Администратор эрхгүй байна. Диск уншихын тулд «Администратораар дахин нээх» дарна уу."/>
+              </Border>
+            </DockPanel>
+            <Border x:Name="HealthBanner" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,6" Visibility="Collapsed" Margin="0,0,0,12">
+              <TextBlock x:Name="HealthBannerText" Foreground="{DynamicResource WarnInk}" TextWrapping="Wrap"/>
             </Border>
+
+            <DockPanel Margin="0,0,0,8">
+              <Button x:Name="RefreshDisks" DockPanel.Dock="Right" Content="Шинэчлэх"/>
+              <StackPanel>
+                <TextBlock Text="Диск сонгох" Style="{StaticResource Heading}" Margin="0"/>
+                <TextBlock Style="{StaticResource Caption}" Text="Эхлээд Windows дискний үсгийг сонгоно. Хайлт эх дискийг зөвхөн уншина."/>
+              </StackPanel>
+            </DockPanel>
+            <TextBlock Text="Windows дискүүд" Style="{StaticResource Heading}"/>
+            <StackPanel x:Name="VolumeList"/>
+            <TextBlock x:Name="VolumeEmpty" Style="{StaticResource Caption}" Text="Логик диск олдсонгүй." Margin="0,0,0,12"/>
+
+            <TextBlock Text="Физик дискүүд (Түүхий скан / Хуваалт алдагдсан үед)" Style="{StaticResource Heading}" Margin="0,8,0,8"/>
+            <StackPanel x:Name="DiskList"/>
+            <TextBlock x:Name="DiskEmpty" Style="{StaticResource Caption}" Text="Физик диск олдсонгүй. Шинэчлэх эсвэл Администратор эрхээр нээнэ үү." Margin="0,0,0,12"/>
 
             <Border Style="{StaticResource Card}">
               <DockPanel>
                 <Viewbox Width="36" Height="36" DockPanel.Dock="Left" Margin="0,0,16,0">
                   <Path Fill="{DynamicResource Blue}" Data="M7,5 H20 L25,10 V27 H7 Z M20,5 V10 H25 M10,22 L14,16 L17,19 L20,15 L23,22 Z"/>
                 </Viewbox>
-                <Button x:Name="Open" DockPanel.Dock="Right" Content="Дүрс нээх"/>
+                <Button x:Name="Open" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Дискний имиж файл (.img / .dd) нээх"/>
                 <StackPanel VerticalAlignment="Center">
-                  <TextBlock Text="02  /  ДҮРС ФАЙЛ" Style="{StaticResource Caption}" FontWeight="SemiBold" Foreground="{DynamicResource Blue}"/>
-                  <TextBlock Text="IMG, RAW, DD файлыг зөвхөн уншина" Style="{StaticResource Heading}" Margin="0,4,0,0"/>
-                  <TextBlock Style="{StaticResource Caption}" Text="Файлыг сэргээх дискээс тусдаа ажлын диск дээр нээнэ."/>
+                  <TextBlock Text="Дискний имиж файл" Style="{StaticResource Heading}" Margin="0,0,0,4"/>
+                  <TextBlock Style="{StaticResource Caption}" Text="IMG, RAW, DD файлыг зөвхөн уншина. Хуваалтыг автоматаар олно."/>
                 </StackPanel>
               </DockPanel>
             </Border>
-
             <Border x:Name="SourceBar" Style="{StaticResource PaperCard}" Visibility="Collapsed">
-              <StackPanel>
-                <TextBlock Text="Сонгосон эх үүсвэр" Style="{StaticResource Heading}"/>
-                <DockPanel Margin="0,0,0,12">
-                  <Viewbox x:Name="SourceIconBox" Width="32" Height="32" DockPanel.Dock="Left" Margin="0,0,12,0">
-                    <Path x:Name="SourceIcon" Fill="{DynamicResource Blue}"/>
-                  </Viewbox>
-                  <StackPanel>
-                    <TextBlock x:Name="SourceName" Style="{StaticResource Body}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                    <WrapPanel Margin="0,8,0,0">
-                      <Border Style="{StaticResource Pill}"><TextBlock x:Name="SourceCap" Foreground="{DynamicResource Blue}" FontSize="13"/></Border>
-                      <Border Style="{StaticResource Pill}">
-                        <StackPanel Orientation="Horizontal">
-                          <Path Width="14" Height="14" Stretch="Uniform" Fill="{DynamicResource Blue}" Margin="0,0,6,0"
-                                Data="M16,4 L26,8 V16 C26,22 21.5,26.5 16,28 C10.5,26.5 6,22 6,16 V8 Z"/>
-                          <TextBlock Text="Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
-                        </StackPanel>
-                      </Border>
-                    </WrapPanel>
-                  </StackPanel>
-                </DockPanel>
-                <WrapPanel>
-                  <TextBlock Text="Хуваалт" VerticalAlignment="Center" Margin="0,0,8,8"/>
-                  <ComboBox x:Name="PartitionBox" Width="280" Margin="0,0,8,8" DisplayMemberPath="Label"/>
-                  <TextBlock Text="Сектор" VerticalAlignment="Center" Margin="8,0,8,8"/>
-                  <Button x:Name="Sector512" Content="512 байт" Margin="0,0,8,8"/>
-                  <Button x:Name="Sector4096" Content="4096 байт" Margin="0,0,8,8"/>
-                  <Button x:Name="ClearSource" Content="Өөр эх үүсвэр" Margin="0,0,8,8"/>
-                  <Button x:Name="Scan" Style="{StaticResource Primary}" Content="Гүн хайлт →" Margin="0,0,8,8"/>
-                </WrapPanel>
-                <TextBlock x:Name="ScanWhy" Style="{StaticResource Caption}"/>
-              </StackPanel>
+              <DockPanel>
+                <Viewbox Width="28" Height="28" DockPanel.Dock="Left" Margin="0,0,12,0">
+                  <Path x:Name="SourceIcon" Fill="{DynamicResource Blue}"/>
+                </Viewbox>
+                <StackPanel>
+                  <TextBlock x:Name="SourceName" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="SourceCap" Style="{StaticResource Caption}"/>
+                </StackPanel>
+              </DockPanel>
             </Border>
-
-            <TextBlock Style="{StaticResource Caption}" Text="Программыг сэргээх гэж буй дискээс тусдаа ажлын диск дээр ажиллуулна."/>
-            <WrapPanel Margin="0,8,0,0">
-              <TextBlock Style="{StaticResource Caption}" Text="Windows x64 / Офлайн" Margin="0,4,12,0"/>
-              <Border Style="{StaticResource Pill}"><TextBlock Text="Rainy Studio · Арилжааны хувилбар · Зөөврийн багц" Foreground="{DynamicResource Blue}" FontSize="13"/></Border>
-            </WrapPanel>
           </StackPanel>
         </ScrollViewer>
 
-        <!-- 2. Гүн хайлт -->
-        <Grid x:Name="ScanPage" Visibility="Collapsed">
-          <DockPanel x:Name="ScanLive">
-            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-              <CheckBox x:Name="SmartCarve" Content="Ухаалаг нэгтгэл" VerticalAlignment="Center" DockPanel.Dock="Right" ToolTip="Хэсэгчилсэн файлыг бүтцээр нь дахин угсарна"/>
-              <TextBlock Text="Уншилтын зураглал" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
+        <DockPanel x:Name="ResultsPage" Visibility="Collapsed">
+          <Border x:Name="RecoverBanner" DockPanel.Dock="Top" Background="{DynamicResource OkBg}" CornerRadius="10" Padding="12,10" Visibility="Collapsed" Margin="0,0,0,10">
+            <DockPanel>
+              <Button x:Name="OpenRecovered" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="Сэргээсэн хавтас нээх"/>
+              <StackPanel>
+                <TextBlock x:Name="RecoverBannerTitle" FontWeight="Bold" Foreground="{DynamicResource OkInk}" Text="Сэргээлт дууслаа"/>
+                <TextBlock x:Name="RecoverBannerDetail" Foreground="{DynamicResource OkInk}" TextWrapping="Wrap"/>
+              </StackPanel>
             </DockPanel>
-            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-              <Border Style="{StaticResource Pill}"><TextBlock x:Name="ReadOkPill" Foreground="{DynamicResource Blue}" Text="✓ 0 байт уншсан"/></Border>
-              <Border Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,4" Margin="0,0,8,0"><TextBlock x:Name="ReadBadPill" Foreground="{DynamicResource WarnInk}" Text="! 0 алдаатай"/></Border>
-              <Border Style="{StaticResource Pill}"><TextBlock x:Name="ReadWaitPill" Foreground="{DynamicResource Blue}" Text="… хүлээгдэж буй"/></Border>
-              <Border Style="{StaticResource Pill}"><TextBlock x:Name="FoundPill" Foreground="{DynamicResource Blue}" Text="Олдсон илэрц  0"/></Border>
-            </WrapPanel>
-            <TextBlock x:Name="ProgressNote" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-            <TextBlock x:Name="LiveStats" Style="{StaticResource Caption}" FontFamily="Consolas" Margin="0,0,0,12"/>
-            <UniformGrid x:Name="ReadMap" Columns="16" Rows="8"/>
+          </Border>
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Button x:Name="DeepScan" DockPanel.Dock="Right" Content="Гүн хайлт хийх (бүх сектороос сэргээх)"/>
+            <TextBlock x:Name="LiveStats" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
           </DockPanel>
-
-          <DockPanel x:Name="ScanResults" Visibility="Collapsed">
-            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-              <TextBlock Text="Илэрц ба урьдчилан харах" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
-            </DockPanel>
-            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-              <Button x:Name="Types" Content="Төрөл" Margin="0,0,8,8"/>
-              <Button x:Name="Folders" Content="Хавтас" Margin="0,0,8,8"/>
-              <Button x:Name="SaveScan" Content="Хайлт хадгалах" Margin="0,0,8,8"/>
-              <Button x:Name="LoadScan" Content="Хадгалсан хайлт нээх" Margin="0,0,8,8"/>
-            </WrapPanel>
-            <WrapPanel x:Name="CategoryBar" DockPanel.Dock="Top" Margin="0,0,0,8"/>
-            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-              <TextBox x:Name="Search" Width="280" ToolTip="Файлын нэр, өргөтгөлөөр хайх..." Margin="0,0,12,0"/>
-              <CheckBox x:Name="IntactOnly" Content="Зөвхөн бүрэн файлууд" VerticalAlignment="Center"/>
-              <Border x:Name="CapPill" Style="{StaticResource Pill}" Visibility="Collapsed" Margin="8,6,0,0">
-                <TextBlock Text="4 096 илэрц харууллаа  ·  Харагдах мөрийн хязгаар" Foreground="{DynamicResource Blue}" FontSize="13"/>
-              </Border>
-            </WrapPanel>
-            <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-              <Button x:Name="Export" Style="{StaticResource Primary}" DockPanel.Dock="Right" Content="Сэргээх →"/>
-              <Button x:Name="Verify" DockPanel.Dock="Right" Content="Бүрэн эсэхийг шалгах" Margin="0,0,8,0"/>
-              <TextBlock x:Name="Count" VerticalAlignment="Center" Style="{StaticResource Body}"/>
-              <TextBlock x:Name="ExportWhy" Style="{StaticResource Caption}" Margin="12,0,0,0" VerticalAlignment="Center"/>
-            </DockPanel>
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="150"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="280"/>
-              </Grid.ColumnDefinitions>
-              <Border Style="{StaticResource Card}" Padding="10" Margin="0,0,8,0">
-                <ListBox x:Name="Groups" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource Ink}"/>
-              </Border>
-              <Border Grid.Column="1" Style="{StaticResource PaperCard}" Padding="8" Margin="0,0,8,0">
-                <DataGrid x:Name="Table">
-                  <DataGrid.Columns>
-                    <DataGridTemplateColumn Width="36">
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <CheckBox IsEnabled="{Binding CanSave}" IsChecked="{Binding Chosen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="" Width="36">
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                          <Path Width="18" Height="18" Stretch="Uniform" Fill="#1257DB" Data="{Binding Icon}"/>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="Нэр" Width="*" Binding="{Binding Name}"/>
-                    <DataGridTextColumn Header="Төрөл" Width="80" Binding="{Binding Kind}"/>
-                    <DataGridTextColumn Header="Байт" Width="110" Binding="{Binding OffsetText}" FontFamily="Consolas"/>
-                    <DataGridTextColumn Header="Хэмжээ" Width="90" Binding="{Binding Size}"/>
-                    <DataGridTextColumn Header="Төлөв" Width="100" Binding="{Binding State}"/>
-                  </DataGrid.Columns>
-                </DataGrid>
-              </Border>
-              <Border Grid.Column="2" Style="{StaticResource Card}">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                  <StackPanel>
-                    <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
-                    <Border x:Name="PreviewBadge" Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
-                      <TextBlock x:Name="PreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
-                    </Border>
-                    <Image x:Name="Photo" MaxHeight="180" Stretch="Uniform" Margin="0,0,0,8"/>
-                    <TextBlock x:Name="TextPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                    <TextBlock x:Name="Detail" Style="{StaticResource Caption}"/>
-                    <TextBlock x:Name="PreviewError" Style="{StaticResource Caption}" Foreground="{DynamicResource ErrInk}" Visibility="Collapsed" Text="Зургийг харуулж чадсангүй"/>
-                    <Button x:Name="PreviewLimit" Content="Бүрэн эсэхийг шалгах" Visibility="Collapsed" Margin="0,8,0,0"/>
-                    <TextBlock x:Name="Hex" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Mute}" Margin="0,12,0,0"/>
-                  </StackPanel>
-                </ScrollViewer>
-              </Border>
-            </Grid>
+          <Border x:Name="DeepHint" DockPanel.Dock="Top" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,8" Visibility="Collapsed" Margin="0,0,0,8">
+            <TextBlock Foreground="{DynamicResource WarnInk}" TextWrapping="Wrap"
+                       Text="Хурдан хайлтаар устгасан файл олдсонгүй. Форматласан эсвэл RAW диск бол «Гүн хайлт хийх» дарна уу."/>
+          </Border>
+          <WrapPanel x:Name="CategoryBar" DockPanel.Dock="Top" Margin="0,0,0,8"/>
+          <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <TextBox x:Name="Search" Width="260" ToolTip="Нэр, хавтас, төрөл, хаягаар хайх" Margin="0,0,12,0"/>
+            <CheckBox x:Name="IntactOnly" Content="Зөвхөн бүрэн файлууд" VerticalAlignment="Center" Margin="0,0,12,0"/>
+            <CheckBox x:Name="DeletedOnly" Content="Устгасан" VerticalAlignment="Center"/>
+            <Border x:Name="CapPill" Style="{StaticResource Pill}" Visibility="Collapsed" Margin="8,6,0,0">
+              <TextBlock Text="25 000 илэрц харууллаа" Foreground="{DynamicResource Blue}" FontSize="13"/>
+            </Border>
+          </WrapPanel>
+          <DockPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+            <Button x:Name="Export" Style="{StaticResource Primary}" DockPanel.Dock="Right" Content="Сонгосон файлуудыг сэргээх"/>
+            <Button x:Name="Verify" DockPanel.Dock="Right" Content="Бүрэн эсэхийг шалгах" Margin="0,0,8,0"/>
+            <Button x:Name="All" DockPanel.Dock="Right" Content="Бүгдийг сонгох" Margin="0,0,8,0"/>
+            <TextBlock x:Name="Count" VerticalAlignment="Center" Style="{StaticResource Body}"/>
+            <TextBlock x:Name="ExportWhy" Style="{StaticResource Caption}" Margin="12,0,0,0" VerticalAlignment="Center"/>
           </DockPanel>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="250"/>
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource PaperCard}" Padding="6" Margin="0,0,8,0">
+              <DataGrid x:Name="Table">
+                <DataGrid.Columns>
+                  <DataGridTemplateColumn Width="36">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate>
+                        <CheckBox IsEnabled="{Binding CanSelect}" IsChecked="{Binding Chosen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                      </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                  <DataGridTemplateColumn Width="32">
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate>
+                        <Path Width="18" Height="18" Stretch="Uniform" Fill="#1257DB" Data="{Binding Icon}"/>
+                      </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
+                  <DataGridTextColumn Header="Нэр" Width="*" Binding="{Binding Name}"/>
+                  <DataGridTextColumn Header="Хавтас" Width="120" Binding="{Binding Folder}"/>
+                  <DataGridTextColumn Header="Төрөл" Width="78" Binding="{Binding Kind}"/>
+                  <DataGridTextColumn Header="Хаяг" Width="100" Binding="{Binding OffsetText}" FontFamily="Consolas"/>
+                  <DataGridTextColumn Header="Хэмжээ" Width="84" Binding="{Binding Size}"/>
+                  <DataGridTextColumn Header="Төлөв" Width="92" Binding="{Binding State}"/>
+                </DataGrid.Columns>
+              </DataGrid>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}">
+              <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                  <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
+                  <Border Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
+                    <TextBlock x:Name="PreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
+                  </Border>
+                  <Image x:Name="Photo" MaxHeight="160" Stretch="Uniform" Margin="0,0,0,8"/>
+                  <TextBlock x:Name="TextPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                  <TextBlock x:Name="Detail" Style="{StaticResource Caption}"/>
+                  <TextBlock x:Name="Hex" FontFamily="Consolas" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource Mute}" Margin="0,12,0,0"/>
+                </StackPanel>
+              </ScrollViewer>
+            </Border>
+          </Grid>
+        </DockPanel>
 
-          <DockPanel x:Name="ScanDest" Visibility="Collapsed">
-            <TextBlock DockPanel.Dock="Top" Text="Хадгалах диск сонгох" Style="{StaticResource Heading}"/>
-            <TextBlock x:Name="DestCallout" DockPanel.Dock="Top" Style="{StaticResource Body}" Margin="0,0,0,12"/>
-            <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-              <Button x:Name="DestBack" Content="Буцах" DockPanel.Dock="Left"/>
-              <Button x:Name="DestNext" Style="{StaticResource Primary}" Content="Үргэлжлүүлэх →" DockPanel.Dock="Right"/>
-              <TextBlock x:Name="DestWhy" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="12,0"/>
-            </DockPanel>
-            <DataGrid x:Name="VolumeTable" IsReadOnly="True">
-              <DataGrid.Columns>
-                <DataGridTextColumn Header="Үсэг" Width="70" Binding="{Binding Letter}"/>
-                <DataGridTextColumn Header="Шошго" Width="*" Binding="{Binding Label}"/>
-                <DataGridTextColumn Header="Диск №" Width="80" Binding="{Binding DiskLabel}" FontFamily="Consolas"/>
-                <DataGridTextColumn Header="Төлөв" Width="140" Binding="{Binding Status}"/>
-              </DataGrid.Columns>
-            </DataGrid>
-          </DockPanel>
-
-          <StackPanel x:Name="ScanConfirm" Visibility="Collapsed">
+        <ScrollViewer x:Name="Tools" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <TextBlock Text="Дэвшилтэт хэрэгслүүд" Style="{StaticResource Heading}"/>
+            <TextBlock x:Name="ToolsSource" Style="{StaticResource Caption}" Margin="0,0,0,12"/>
+            <WrapPanel>
+              <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
+                <StackPanel>
+                  <TextBlock Text="Диск хуулбарлах" Style="{StaticResource Heading}"/>
+                  <TextBlock Style="{StaticResource Caption}" Text="Тусдаа диск рүү секторын хуулбар үүсгэнэ." Margin="0,0,0,8"/>
+                  <Button x:Name="ImageDisk" Content="Хуулбарлах"/>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
+                <StackPanel>
+                  <TextBlock Text="Файл засвар ба шалгалт" Style="{StaticResource Heading}"/>
+                  <WrapPanel>
+                    <Button x:Name="Repair" Content="Бүтэц шалгах" Margin="0,0,8,8"/>
+                    <Button x:Name="RepairExport" Content="Зассан хуулбар" Margin="0,0,8,8"/>
+                    <Button x:Name="ToolVerify" Content="Хязгаар шалгах" Margin="0,0,8,8"/>
+                    <Button x:Name="Reassemble" Content="Нэгтгэх шалгалт"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
+                <StackPanel>
+                  <TextBlock Text="NTFS журнал ба ext4" Style="{StaticResource Heading}"/>
+                  <WrapPanel>
+                    <Button x:Name="ToolJournal" Content="NTFS журнал" Margin="0,0,8,8"/>
+                    <Button x:Name="Ext4Scan" Content="ext4 хайх"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+              <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
+                <StackPanel>
+                  <TextBlock Text="Хайлтын бүртгэл" Style="{StaticResource Heading}"/>
+                  <WrapPanel>
+                    <Button x:Name="SaveScan" Content="Хадгалах" Margin="0,0,8,8"/>
+                    <Button x:Name="LoadScan" Content="Нээх"/>
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+            </WrapPanel>
             <Border Style="{StaticResource Card}">
               <StackPanel>
-                <TextBlock x:Name="ConfirmTitle" Style="{StaticResource Heading}"/>
-                <TextBlock x:Name="ConfirmSource" Style="{StaticResource Body}" Margin="0,0,0,6"/>
-                <TextBlock x:Name="ConfirmDest" Style="{StaticResource Body}" Margin="0,0,0,6"/>
-                <TextBlock x:Name="ConfirmSize" Style="{StaticResource Body}" Margin="0,0,0,12"/>
-                <Border x:Name="HiddenWarn" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,6" Visibility="Collapsed" Margin="0,0,0,12">
-                  <TextBlock x:Name="HiddenWarnText" Foreground="{DynamicResource WarnInk}"/>
-                </Border>
+                <TextBlock Text="Хуваалт ба сектор" Style="{StaticResource Heading}"/>
                 <WrapPanel>
-                  <Button x:Name="ConfirmBack" Content="Буцах" Margin="0,0,8,0"/>
-                  <Button x:Name="ConfirmGo" Style="{StaticResource Primary}" Content="Сэргээх"/>
+                  <ComboBox x:Name="PartitionBox" Width="280" Margin="0,0,8,8" DisplayMemberPath="Label"/>
+                  <Button x:Name="Sector512" Content="512 байт" Margin="0,0,8,8"/>
+                  <Button x:Name="Sector4096" Content="4096 байт" Margin="0,0,8,8"/>
+                  <Button x:Name="Geometry" Content="Файлын систем" Margin="0,0,8,8"/>
+                  <CheckBox x:Name="SmartCarve" Content="Ухаалаг нэгтгэл" VerticalAlignment="Center"/>
                 </WrapPanel>
               </StackPanel>
             </Border>
+            <TextBlock Text="Уншиж чадаагүй хэсэг" Style="{StaticResource Heading}"/>
+            <DataGrid x:Name="BadTable" IsReadOnly="True" Height="160">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="Эхлэх байт" Width="*" Binding="{Binding StartText}" FontFamily="Consolas"/>
+                <DataGridTextColumn Header="Урт" Width="140" Binding="{Binding LengthText}"/>
+                <DataGridTextColumn Header="Төлөв" Width="140" Binding="{Binding State}"/>
+              </DataGrid.Columns>
+            </DataGrid>
           </StackPanel>
+        </ScrollViewer>
 
-          <StackPanel x:Name="ScanSummary" Visibility="Collapsed">
-            <UniformGrid Columns="2">
-              <Border Style="{StaticResource Card}" Margin="0,0,8,16">
+        <ScrollViewer x:Name="Settings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <TextBlock Text="Харагдац" Style="{StaticResource Heading}"/>
+            <WrapPanel>
+              <Button x:Name="LightCard" Width="240" Height="150" Margin="0,0,16,16" Padding="16">
                 <StackPanel>
-                  <TextBlock x:Name="CopiedCount" Style="{StaticResource Heading}"/>
-                  <Border Style="{StaticResource Pill}" HorizontalAlignment="Left"><TextBlock Text="✓ Хуулсан" Foreground="{DynamicResource Blue}"/></Border>
-                </StackPanel>
-              </Border>
-              <Border Style="{StaticResource Card}" Margin="8,0,0,16">
-                <StackPanel>
-                  <TextBlock x:Name="PartialCount" Style="{StaticResource Heading}"/>
-                  <Border Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,4" HorizontalAlignment="Left" Margin="0,0,0,8">
-                    <TextBlock Text="! Шалгах" Foreground="{DynamicResource WarnInk}"/>
+                  <TextBlock Text="Цайвар" FontWeight="Bold" Margin="0,0,0,8" Foreground="#102746"/>
+                  <Border x:Name="LightCheck" Background="#E8F0FE" CornerRadius="10" Padding="10,4" HorizontalAlignment="Left">
+                    <TextBlock Text="✓ Идэвхтэй" Foreground="#1257DB"/>
                   </Border>
-                  <TextBlock Style="{StaticResource Caption}" Text="Тасарсан хуулбар .partial өргөтгөлтэй үлдэж болно."/>
                 </StackPanel>
-              </Border>
-            </UniformGrid>
-            <Border x:Name="RecoverBanner" Style="{StaticResource Card}">
+              </Button>
+              <Button x:Name="DarkCard" Width="240" Height="150" Margin="0,0,16,16" Padding="16" Background="#152B4B">
+                <StackPanel>
+                  <TextBlock Text="Бараан" FontWeight="Bold" Margin="0,0,0,8" Foreground="White"/>
+                  <Border x:Name="DarkCheck" Background="#1E3A66" CornerRadius="10" Padding="10,4" HorizontalAlignment="Left" Visibility="Collapsed">
+                    <TextBlock Text="✓ Идэвхтэй" Foreground="#2F75FF"/>
+                  </Border>
+                </StackPanel>
+              </Button>
+            </WrapPanel>
+            <Border Style="{StaticResource Card}">
               <StackPanel>
-                <TextBlock x:Name="RecoverBannerTitle" Style="{StaticResource Heading}" Text="Сэргээлт дууслаа"/>
-                <TextBlock x:Name="RecoverBannerDetail" Style="{StaticResource Body}" TextWrapping="Wrap"/>
-                <WrapPanel Margin="0,12,0,0">
-                  <Button x:Name="OpenRecovered" Style="{StaticResource Primary}" Content="Сэргээсэн хавтас нээх" Margin="0,0,8,0"/>
-                  <Button x:Name="BackToResults" Content="Үр дүн рүү буцах"/>
+                <TextBlock Text="Хайлтын урсгал" Style="{StaticResource Heading}"/>
+                <WrapPanel>
+                  <Button x:Name="ThreadsAuto" Content="Автомат" Margin="0,0,8,8"/>
+                  <Button x:Name="Threads1" Content="1" Margin="0,0,8,8"/>
+                  <Button x:Name="Threads2" Content="2" Margin="0,0,8,8"/>
+                  <Button x:Name="Threads4" Content="4" Margin="0,0,8,8"/>
+                  <Button x:Name="Threads8" Content="8" Margin="0,0,8,8"/>
                 </WrapPanel>
               </StackPanel>
             </Border>
-            <TextBlock Style="{StaticResource Body}" Text="Хуулсан файлаа нээж шалгана уу. Эх дүрсээ шалгалт дуустал хэвээр хадгална уу." Margin="0,0,0,16"/>
+            <Border Style="{StaticResource Card}">
+              <DockPanel>
+                <Button x:Name="Copy" DockPanel.Dock="Right" Content="Бүртгэл хуулах"/>
+                <TextBlock Text="Ажиллагааны бүртгэл" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <DataGrid x:Name="LogTable" IsReadOnly="True" Height="180" Margin="0,0,0,12">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="Үйл явдал" Width="*" Binding="{Binding Event}"/>
+                <DataGridTextColumn Header="Цаг" Width="100" Binding="{Binding Time}" FontFamily="Consolas"/>
+                <DataGridTextColumn Header="Төлөв" Width="120" Binding="{Binding Status}"/>
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBox x:Name="Log" Visibility="Collapsed" IsReadOnly="True"/>
+            <Border Style="{StaticResource Card}">
+              <StackPanel>
+                <TextBlock Text="Холбоо барих ба Лиценз" Style="{StaticResource Heading}"/>
+                <TextBlock Text="RAINY STUDIO" FontWeight="Bold" Margin="0,0,0,6"/>
+                <TextBlock Style="{StaticResource Body}" Text="Rainy Studio · Арилжааны хувилбар · Зөөврийн багц" Margin="0,0,0,12"/>
+                <TextBlock Style="{StaticResource Body}" Text="business@rainy.studio" Margin="0,0,0,6"/>
+                <TextBlock FontFamily="Consolas" FontSize="15" Text="90220101" Margin="0,0,0,12"/>
+                <TextBlock Style="{StaticResource Caption}" Text="Офлайн ажиллана. Мэдээлэл цуглуулахгүй. Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй."/>
+                <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" Text="Copyright (c) 2026 Rainy Studio. All rights reserved."/>
+                <TextBlock x:Name="Guide" Style="{StaticResource Caption}" Margin="0,12,0,0"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
-        </Grid>
-
-        <!-- 3. NTFS / exFAT -->
-        <DockPanel x:Name="NtfsPage" Visibility="Collapsed">
-          <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-            <Button x:Name="NtFolders" Content="Хавтас" Margin="0,0,8,0"/>
-            <Button x:Name="NtTypes" Content="Төрөл" Margin="0,0,8,0"/>
-            <TextBox x:Name="NtSearch" Width="240" ToolTip="Файлын нэр, өргөтгөлөөр хайх..."/>
-            <Button x:Name="NtJournal" Content="NTFS журнал" Margin="8,0,0,0"/>
-          </WrapPanel>
-          <Border DockPanel.Dock="Top" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,6" Margin="0,0,0,12">
-            <TextBlock Text="Бүртгэл олдсон ч агуулга бүтэн эсэх нь тодорхойгүй." Foreground="{DynamicResource WarnInk}"/>
-          </Border>
-          <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-            <Button x:Name="NtScan" Style="{StaticResource Primary}" DockPanel.Dock="Right" Content="Бүртгэл хайх"/>
-            <Button x:Name="NtRecover" DockPanel.Dock="Right" Content="Сонгосныг сэргээх" Margin="0,0,8,0"/>
-            <TextBlock x:Name="NtCount" VerticalAlignment="Center"/>
-            <TextBlock x:Name="NtWhy" Style="{StaticResource Caption}" Margin="12,0" VerticalAlignment="Center"/>
-          </DockPanel>
-          <DockPanel>
-          <Border DockPanel.Dock="Right" Width="280" Style="{StaticResource Card}" Margin="8,0,0,0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-              <StackPanel>
-                <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
-                <Border Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
-                  <TextBlock x:Name="NtPreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
-                </Border>
-                <TextBlock x:Name="NtPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap"/>
-              </StackPanel>
-            </ScrollViewer>
-          </Border>
-          <DataGrid x:Name="NtTable">
-            <DataGrid.Columns>
-              <DataGridTemplateColumn Width="36">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate>
-                    <CheckBox IsEnabled="{Binding CanRecover}" IsChecked="{Binding Chosen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                  </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTemplateColumn Width="36">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate><Path Width="18" Height="18" Stretch="Uniform" Fill="#1257DB" Data="{Binding Icon}"/></DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTextColumn Header="Файлын нэр" Width="*" Binding="{Binding Name}"/>
-              <DataGridTextColumn Header="Хавтас" Width="180" Binding="{Binding Folder}"/>
-              <DataGridTextColumn Header="Хэмжээ" Width="90" Binding="{Binding Size}"/>
-              <DataGridTextColumn Header="Төрөл" Width="80" Binding="{Binding Kind}"/>
-            </DataGrid.Columns>
-          </DataGrid>
-          </DockPanel>
-        </DockPanel>
-
-        <!-- 4. FAT32 -->
-        <DockPanel x:Name="FatPage" Visibility="Collapsed">
-          <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-            <Button x:Name="FatFolders" Content="Хавтас" Margin="0,0,8,0"/>
-            <Button x:Name="FatTypes" Content="Төрөл" Margin="0,0,8,0"/>
-            <TextBox x:Name="FatSearch" Width="240" ToolTip="Файлын нэр, өргөтгөлөөр хайх..."/>
-          </WrapPanel>
-          <Border DockPanel.Dock="Top" Background="{DynamicResource WarnBg}" CornerRadius="10" Padding="10,6" Margin="0,0,0,12">
-            <TextBlock Text="Бүртгэл олдсон ч агуулга бүтэн эсэх нь тодорхойгүй." Foreground="{DynamicResource WarnInk}"/>
-          </Border>
-          <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-            <Button x:Name="FatScan" Style="{StaticResource Primary}" DockPanel.Dock="Right" Content="Бүртгэл хайх"/>
-            <Button x:Name="ChainCheck" DockPanel.Dock="Right" Content="Хэсгүүдийг шалгах" Margin="0,0,8,0"/>
-            <Button x:Name="ChainSave" DockPanel.Dock="Right" Content="Хэсгүүдийг нэгтгэх" Margin="0,0,8,0"/>
-            <TextBlock x:Name="FatCount" VerticalAlignment="Center"/>
-            <TextBlock x:Name="FatWhy" Style="{StaticResource Caption}" Margin="12,0" VerticalAlignment="Center"/>
-          </DockPanel>
-          <DockPanel>
-          <Border DockPanel.Dock="Right" Width="280" Style="{StaticResource Card}" Margin="8,0,0,0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-              <StackPanel>
-                <TextBlock Text="Урьдчилан харах" Style="{StaticResource Heading}"/>
-                <Border Style="{StaticResource Pill}" HorizontalAlignment="Left" Margin="0,0,0,8">
-                  <TextBlock x:Name="FatPreviewStatus" Text="Шалгах боломжгүй" Foreground="{DynamicResource Blue}" FontSize="13"/>
-                </Border>
-                <TextBlock x:Name="FatPreview" Style="{StaticResource Caption}" FontFamily="Consolas" TextWrapping="Wrap"/>
-              </StackPanel>
-            </ScrollViewer>
-          </Border>
-          <DataGrid x:Name="FatTable">
-            <DataGrid.Columns>
-              <DataGridTemplateColumn Width="36">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate>
-                    <CheckBox IsEnabled="{Binding CanRecover}" IsChecked="{Binding Chosen, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                  </DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTemplateColumn Width="36">
-                <DataGridTemplateColumn.CellTemplate>
-                  <DataTemplate><Path Width="18" Height="18" Stretch="Uniform" Fill="#1257DB" Data="{Binding Icon}"/></DataTemplate>
-                </DataGridTemplateColumn.CellTemplate>
-              </DataGridTemplateColumn>
-              <DataGridTextColumn Header="Файлын нэр" Width="*" Binding="{Binding Name}"/>
-              <DataGridTextColumn Header="Хавтас" Width="180" Binding="{Binding Folder}"/>
-              <DataGridTextColumn Header="Хэмжээ" Width="90" Binding="{Binding Size}"/>
-              <DataGridTextColumn Header="Төрөл" Width="80" Binding="{Binding Kind}"/>
-            </DataGrid.Columns>
-          </DataGrid>
-          </DockPanel>
-        </DockPanel>
-
-        <!-- 5. Хэрэгслүүд -->
-        <DockPanel x:Name="Tools" Visibility="Collapsed">
-          <WrapPanel DockPanel.Dock="Top">
-            <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
-              <StackPanel>
-                <Path Width="22" Height="22" Stretch="Uniform" Fill="{DynamicResource Blue}" HorizontalAlignment="Left" Margin="0,0,0,8" Data="M14,6 A8,8 0 1 1 13.9,6 Z"/>
-                <TextBlock Text="Бүрэн эсэхийг шалгах" Style="{StaticResource Heading}"/>
-                <TextBlock Style="{StaticResource Caption}" Text="Сонгосон файлын бүтэц, уртыг шалгана. Агуулга нээгдэх баталгаа биш." Margin="0,0,0,8"/>
-                <Button x:Name="ToolVerify" Content="Шалгах"/>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
-              <StackPanel>
-                <Path Width="22" Height="22" Stretch="Uniform" Fill="{DynamicResource Blue}" HorizontalAlignment="Left" Margin="0,0,0,8" Data="M8,4 H20 L24,8 V28 H8 Z"/>
-                <TextBlock Text="Засварын шалгалт" Style="{StaticResource Heading}"/>
-                <TextBlock Style="{StaticResource Caption}" Text="Бүтэц шалгах, зассан хуулбар гаргах." Margin="0,0,0,8"/>
-                <WrapPanel>
-                  <Button x:Name="Repair" Content="Бүтэц шалгах" Margin="0,0,8,8"/>
-                  <Button x:Name="RepairExport" Content="Зассан хуулбар хадгалах" Margin="0,0,8,8"/>
-                  <Button x:Name="Reassemble" Content="Нэгтгэх шалгалт"/>
-                </WrapPanel>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
-              <StackPanel>
-                <Path Width="22" Height="22" Stretch="Uniform" Fill="{DynamicResource Blue}" HorizontalAlignment="Left" Margin="0,0,0,8" Data="M8,8 H20 V20 H8 Z M12,12 H24 V24 H12 Z"/>
-                <TextBlock Text="Диск хуулбарлах" Style="{StaticResource Heading}"/>
-                <TextBlock Style="{StaticResource Caption}" Text="Тусдаа диск рүү секторын хуулбар болон алдааны бүртгэл үүсгэнэ." Margin="0,0,0,8"/>
-                <Button x:Name="ImageDisk" Content="Хуулбарлах"/>
-              </StackPanel>
-            </Border>
-            <Border Style="{StaticResource Card}" Width="280" Margin="0,0,12,12">
-              <StackPanel>
-                <Path Width="22" Height="22" Stretch="Uniform" Fill="{DynamicResource Blue}" HorizontalAlignment="Left" Margin="0,0,0,8" Data="M4,9 H13 L15,12 H28 V25 H4 Z"/>
-                <TextBlock Text="ext4 бүртгэл" Style="{StaticResource Heading}"/>
-                <TextBlock Style="{StaticResource Caption}" Text="Устсан ext4 болон NTFS журнал." Margin="0,0,0,8"/>
-                <WrapPanel>
-                  <Button x:Name="Ext4Scan" Content="ext4 хайх" Margin="0,0,8,8"/>
-                  <Button x:Name="ToolJournal" Content="NTFS журнал"/>
-                </WrapPanel>
-              </StackPanel>
-            </Border>
-          </WrapPanel>
-          <TextBlock DockPanel.Dock="Top" Text="Уншиж чадаагүй хэсэг" Style="{StaticResource Heading}"/>
-          <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-            <Border Style="{StaticResource Pill}" DockPanel.Dock="Right"><TextBlock Text="Зөвхөн унших" Foreground="{DynamicResource Blue}"/></Border>
-            <TextBlock x:Name="ToolsSource" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-          </DockPanel>
-          <DataGrid x:Name="BadTable" IsReadOnly="True">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="Эхлэх байт" Width="*" Binding="{Binding StartText}" FontFamily="Consolas"/>
-              <DataGridTextColumn Header="Урт" Width="140" Binding="{Binding LengthText}"/>
-              <DataGridTextColumn Header="Төлөв" Width="140" Binding="{Binding State}"/>
-            </DataGrid.Columns>
-          </DataGrid>
-        </DockPanel>
-
-        <!-- 6. Бүртгэл -->
-        <DockPanel x:Name="LogPage" Visibility="Collapsed">
-          <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-            <Button x:Name="ShowBad" Content="Алдааны муж харах" DockPanel.Dock="Right"/>
-            <TextBlock Style="{StaticResource Caption}" Text="Түр бүртгэл" VerticalAlignment="Center"/>
-          </DockPanel>
-          <DataGrid x:Name="LogTable" IsReadOnly="True">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="Үйл явдал" Width="*" Binding="{Binding Event}"/>
-              <DataGridTextColumn Header="Цаг" Width="120" Binding="{Binding Time}" FontFamily="Consolas"/>
-              <DataGridTextColumn Header="Төлөв" Width="140" Binding="{Binding Status}"/>
-            </DataGrid.Columns>
-          </DataGrid>
-          <TextBox x:Name="Log" Visibility="Collapsed" IsReadOnly="True"/>
-        </DockPanel>
-
-        <!-- 7. Тохиргоо -->
-        <StackPanel x:Name="Settings" Visibility="Collapsed">
-          <TextBlock Text="Харагдац" Style="{StaticResource Heading}"/>
-          <WrapPanel>
-            <Button x:Name="LightCard" Width="260" Height="180" Margin="0,0,16,16" Padding="16">
-              <StackPanel>
-                <Viewbox Width="32" Height="32" HorizontalAlignment="Left">
-                  <Canvas Width="32" Height="32">
-                    <Path Fill="#1257DB" Data="M16,2.2 C16,2.2 6.2,13.4 6.2,19.4 C6.2,24.8 10.6,29.2 16,29.2 C21.4,29.2 25.8,24.8 25.8,19.4 C25.8,13.4 16,2.2 16,2.2 Z"/>
-                    <Path Stroke="White" StrokeThickness="2.2" Fill="Transparent" Data="M11.2,19.6 A5.1,5.1 0 1 1 18.8,23.6"/>
-                  </Canvas>
-                </Viewbox>
-                <TextBlock Text="Цайвар" FontWeight="Bold" Margin="0,12,0,8" Foreground="#102746"/>
-                <Border x:Name="LightCheck" Background="#E8F0FE" CornerRadius="10" Padding="10,4" HorizontalAlignment="Left">
-                  <TextBlock Text="✓ Идэвхтэй" Foreground="#1257DB"/>
-                </Border>
-              </StackPanel>
-            </Button>
-            <Button x:Name="DarkCard" Width="260" Height="180" Margin="0,0,16,16" Padding="16" Background="#152B4B">
-              <StackPanel>
-                <Viewbox Width="32" Height="32" HorizontalAlignment="Left">
-                  <Canvas Width="32" Height="32">
-                    <Path Fill="White" Data="M16,2.2 C16,2.2 6.2,13.4 6.2,19.4 C6.2,24.8 10.6,29.2 16,29.2 C21.4,29.2 25.8,24.8 25.8,19.4 C25.8,13.4 16,2.2 16,2.2 Z"/>
-                    <Path Stroke="#152B4B" StrokeThickness="2.2" Fill="Transparent" Data="M11.2,19.6 A5.1,5.1 0 1 1 18.8,23.6"/>
-                  </Canvas>
-                </Viewbox>
-                <TextBlock Text="Бараан" FontWeight="Bold" Margin="0,12,0,8" Foreground="White"/>
-                <Border x:Name="DarkCheck" Background="#1E3A66" CornerRadius="10" Padding="10,4" HorizontalAlignment="Left" Visibility="Collapsed">
-                  <TextBlock Text="✓ Идэвхтэй" Foreground="#2F75FF"/>
-                </Border>
-              </StackPanel>
-            </Button>
-          </WrapPanel>
-          <Border Style="{StaticResource Card}">
-            <StackPanel>
-              <TextBlock Text="Хайлтын урсгал" Style="{StaticResource Heading}"/>
-              <TextBlock Style="{StaticResource Caption}" Text="Автомат горим нь компьютерийн цөмийн тоонд тулгуурлана. Хамгийн ихдээ 8 урсгал." Margin="0,0,0,8"/>
-              <WrapPanel>
-                <Button x:Name="ThreadsAuto" Content="Автомат" Margin="0,0,8,8"/>
-                <Button x:Name="Threads1" Content="1" Margin="0,0,8,8"/>
-                <Button x:Name="Threads2" Content="2" Margin="0,0,8,8"/>
-                <Button x:Name="Threads4" Content="4" Margin="0,0,8,8"/>
-                <Button x:Name="Threads8" Content="8" Margin="0,0,8,8"/>
-              </WrapPanel>
-            </StackPanel>
-          </Border>
-          <Border Style="{StaticResource Card}">
-            <StackPanel>
-              <TextBlock Text="Холбоо барих ба Лиценз" Style="{StaticResource Heading}"/>
-              <TextBlock Text="RAINY STUDIO" FontWeight="Bold" Margin="0,0,0,6"/>
-              <TextBlock Style="{StaticResource Body}" Text="Rainy Studio · Арилжааны хувилбар · Зөөврийн багц" Margin="0,0,0,12"/>
-              <DockPanel Margin="0,0,0,8">
-                <Path Width="16" Height="16" Stretch="Uniform" Fill="{DynamicResource Blue}" Margin="0,0,10,0" VerticalAlignment="Center"
-                      Data="M4,8 H28 V24 H4 Z M4,8 L16,17.5 L28,8 L28,11 L16,20.5 L4,11 Z"/>
-                <TextBlock Text="business@rainy.studio" Style="{StaticResource Body}" VerticalAlignment="Center"/>
-              </DockPanel>
-              <DockPanel Margin="0,0,0,12">
-                <Path Width="16" Height="16" Stretch="Uniform" Fill="{DynamicResource Blue}" Margin="0,0,10,0" VerticalAlignment="Center"
-                      Data="M9.2,4.8 C10.4,4.2 12.2,4.8 12.8,6.1 L14.4,9.4 C14.9,10.4 14.6,11.6 13.7,12.3 L12.4,13.3 C13.6,16.1 15.9,18.4 18.7,19.6 L19.7,18.3 C20.4,17.4 21.6,17.1 22.6,17.6 L25.9,19.2 C27.2,19.8 27.8,21.6 27.2,22.8 L26.1,25.1 C25.5,26.3 24.1,27 22.8,26.7 C14.6,24.8 7.2,17.4 5.3,9.2 C5,7.9 5.7,6.5 6.9,5.9 Z"/>
-                <TextBlock Text="90220101" FontFamily="Consolas" FontSize="15" Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
-              </DockPanel>
-              <TextBlock Style="{StaticResource Caption}" Text="Офлайн ажиллана. Мэдээлэл цуглуулахгүй, бүртгэл үүсгэхгүй, суулгалт хийхгүй. Тохиргоо зөвхөн энэ ажиллагаанд хадгалагдана. Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй."/>
-              <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" Text="Copyright (c) 2026 Rainy Studio. All rights reserved."/>
-              <TextBlock x:Name="Guide" Style="{StaticResource Caption}" Margin="0,12,0,0"/>
-            </StackPanel>
-          </Border>
-        </StackPanel>
+        </ScrollViewer>
       </Grid>
     </DockPanel>
   </DockPanel>

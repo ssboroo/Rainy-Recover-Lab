@@ -56,11 +56,11 @@ static class Icons
     public static Geometry ForKind(string kind)
     {
         var k = kind.ToUpperInvariant();
-        if (k is "JPEG" or "JPG" or "JPE" or "PNG" or "GIF" or "GIF87A" or "GIF89A" or "BMP" or "TIFF" or "TIFF-LE" or "TIFF-BE" or "WEBP") return Photo;
-        if (k is "PDF") return Pdf;
-        if (k is "ZIP" or "7Z") return Zip;
-        if (k is "WAV" or "MP3" or "FLAC" or "M4A") return Audio;
-        if (k is "MP4" or "MOV" or "AVI" or "M4V" or "MP4-ISOM" or "MP4-MP42" or "MP4-MP41") return Video;
+        if (k is "JPEG" or "JPG" or "JPE" or "PNG" or "GIF" or "GIF87A" or "GIF89A" or "BMP" or "TIFF" or "TIFF-LE" or "TIFF-BE" or "WEBP" or "HEIC" or "HEIX" or "AVIF" or "CR2" or "CR3" or "NEF" or "ARW" or "DNG" or "RAF" or "PSD" or "ICO") return Photo;
+        if (k is "PDF" or "RTF" or "OLE") return Pdf;
+        if (k is "ZIP" or "7Z" or "RAR" or "RAR4" or "RAR5" or "GZIP" or "CAB") return Zip;
+        if (k is "WAV" or "MP3" or "FLAC" or "M4A" or "OGG" or "AIFF" or "AIFC" or "AMR") return Audio;
+        if (k is "MP4" or "MOV" or "AVI" or "M4V" or "MP4-ISOM" or "MP4-MP42" or "MP4-MP41" or "MKV" or "WEBM" or "EBML" or "3GP" or "3G2" or "FLV") return Video;
         if (k is "DOCX" or "XLSX" or "PPTX" or "DOC" or "XLS" or "PPT") return Office;
         if (k is "SQLITE") return Database;
         return File;

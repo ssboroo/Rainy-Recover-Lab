@@ -1,0 +1,10 @@
+/target
+/desktop/bin
+/desktop/obj
+/desktop/EmbeddedEngine
+/portable
+/RainyRecoverLab-win-x64-portable.zip
+/RainyRecoverLab-Portable.exe
+/SHA256SUMS.txt
+*.img
+*.partial

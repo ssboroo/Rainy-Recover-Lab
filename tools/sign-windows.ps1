@@ -23,15 +23,19 @@ $dir = (New-Item -ItemType Directory -Path ('signed-' + [guid]::NewGuid())).Full
 $engine = Join-Path $dir 'rainy-recover.exe'
 Copy-Item target/release/rainy-recover.exe $engine
 Set-ReleaseSignature $engine
+New-Item -ItemType Directory -Path 'desktop/EmbeddedEngine' -Force | Out-Null
+Copy-Item $engine 'desktop/EmbeddedEngine/rainy-recover.exe' -Force
 $hash = (Get-FileHash $engine).Hash
-dotnet publish desktop/RainyRecoverLab.csproj "-p:EngineSha256=$hash" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o $dir
-$gui = Join-Path $dir 'RainyRecoverLab.exe'
+dotnet publish desktop/RainyRecoverLab.csproj "-p:EngineSha256=$hash" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o $dir
+$gui = Join-Path $dir 'RainyRecoverLab-Portable.exe'
 Set-ReleaseSignature $gui
-Copy-Item desktop/START-MN.txt $dir
 Copy-Item LICENSE,THIRD-PARTY-NOTICES.txt $dir
 python tools/binary_acceptance.py $engine > "$dir/ACCEPTANCE.json"
-$proc = Start-Process -FilePath $gui -ArgumentList '--smoke' -PassThru
-if (!$proc.WaitForExit(90000)) { $proc.Kill(); throw 'Smoke timeout' }
+$alone = Join-Path $env:TEMP ('rainy-signed-smoke-' + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $alone | Out-Null
+Copy-Item $gui (Join-Path $alone 'RainyRecoverLab-Portable.exe')
+$proc = Start-Process -FilePath (Join-Path $alone 'RainyRecoverLab-Portable.exe') -ArgumentList '--smoke' -WorkingDirectory $alone -PassThru
+if (!$proc.WaitForExit(120000)) { $proc.Kill(); throw 'Smoke timeout' }
 if ($proc.ExitCode -ne 0) { throw 'Signed package smoke failed' }
 $files = Get-ChildItem $dir -File -Recurse | Where-Object Name -ne 'SHA256SUMS.txt'
 $files | ForEach-Object {
@@ -45,7 +49,7 @@ foreach ($file in $files) {
     $relative = $file.FullName.Substring((Resolve-Path $dir).Path.Length).TrimStart('\','/')
     $unpacked = Join-Path $check $relative
     if ((Get-FileHash $unpacked).Hash -ne (Get-FileHash $file.FullName).Hash) { throw 'Archive content mismatch' }
-    if ($unpacked.EndsWith('.exe') -and ((Split-Path $unpacked -Leaf) -in @('RainyRecoverLab.exe','rainy-recover.exe'))) {
+    if ($unpacked.EndsWith('.exe') -and ((Split-Path $unpacked -Leaf) -in @('RainyRecoverLab-Portable.exe','rainy-recover.exe'))) {
         signtool.exe verify /pa /all /v $unpacked
         if ((Get-AuthenticodeSignature $unpacked).SignerCertificate.Thumbprint -ne $Thumbprint) { throw 'Unexpected publisher' }
     }
