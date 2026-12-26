@@ -20,7 +20,7 @@ public partial class Studio : Window
     readonly ObservableCollection<Hit> items = new();
     readonly ObservableCollection<LogEntry> logs = new();
     readonly ObservableCollection<BadRegion> badRegions = new();
-    readonly HashSet<long> offsets = new();
+    readonly Dictionary<long,Hit> byOffset = new();
     readonly Dictionary<string, int> carveNames = new();
     readonly List<Button> nav = new();
     readonly ICollectionView view;
@@ -32,7 +32,7 @@ public partial class Studio : Window
     SourceState? source;
     CancellationTokenSource? job, preview;
     bool dark, closing, intactOnly, deletedOnly, selecting;
-    int sector = 512, bad, saved, selected, page, failed, partitionIndex = -1, threads;
+    int sector = 512, bad, saved, page, failed, partitionIndex = -1, threads;
     string category = "Бүгд";
     string lastExportFolder = "";
     string lastError = "";
@@ -40,10 +40,14 @@ public partial class Studio : Window
     const int MaxRows = 25000;
     string? operation;
     string destLetter = "";
-    static readonly string[] titles = ["Диск сонгох", "Хайлтын үр дүн", "Дэвшилтэт хэрэгслүүд", "Тохиргоо ба Бүртгэл"];
-    static readonly Geometry[] navIcons = [Icons.Disk, Icons.Search, Icons.Tools, Icons.Settings];
+    bool refreshing, recovering;
+    CancellationTokenSource? sequence;
+    bool Idle => job == null && sequence == null && !refreshing && !recovering;
+    int selected => chosen.Count;
+    void CancelWork() { sequence?.Cancel(); job?.Cancel(); }
 
     public static string FormatBytes(long n) =>
+        n >= 1L << 40 ? $"{n / (double)(1L << 40):N2} TiB" :
         n >= 1L << 30 ? $"{n / (double)(1L << 30):N2} GiB" :
         n >= 1L << 20 ? $"{n / (double)(1L << 20):N2} MiB" :
         n >= 1024 ? $"{n / 1024.0:N1} KiB" : $"{n:N0} B";
@@ -54,7 +58,6 @@ public partial class Studio : Window
     {
         smokeMode = smoke;
         InitializeComponent();
-        Icon = MakeWindowIcon();
         pages = [Home, ResultsPage, Tools, Settings];
         view = CollectionViewSource.GetDefaultView(items);
         Table.ItemsSource = view;
@@ -63,81 +66,31 @@ public partial class Studio : Window
         view.Filter = Match;
         BuildNav();
         Wire();
-        BuildCategoryChips();
+        WireResults();
+        ClearResults();
         Theme(false);
-        ShowPage(0);
-        Update();
         if (!smokeMode)
             Loaded += async (_, _) => await RefreshSources();
         else
             Loaded += (_, _) => ShowAdminBanner();
     }
 
-    static DrawingImage MakeWindowIcon()
-    {
-        var drawing = new DrawingGroup();
-        using (var dc = drawing.Open())
-        {
-            dc.DrawGeometry(new SolidColorBrush(Color.FromRgb(0x12, 0x57, 0xDB)), null, Icons.Droplet);
-            dc.DrawGeometry(null, new Pen(Brushes.White, 2.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, Icons.DropletArc);
-        }
-        var image = new DrawingImage(drawing);
-        image.Freeze();
-        return image;
-    }
-
-    void BuildNav()
-    {
-        for (int i = 0; i < titles.Length; i++)
-        {
-            int index = i;
-            var line = new StackPanel { Orientation = Orientation.Horizontal };
-            var icon = new System.Windows.Shapes.Path
-            {
-                Data = navIcons[i], Width = 18, Height = 18, Stretch = Stretch.Uniform,
-                Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center
-            };
-            icon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Mute");
-            var label = new TextBlock { Text = titles[i], VerticalAlignment = VerticalAlignment.Center, FontSize = 14 };
-            line.Children.Add(icon);
-            line.Children.Add(label);
-            var b = new Button { Content = line, Style = (Style)FindResource("Nav"), Tag = index };
-            b.Click += (_, _) => ShowPage(index);
-            nav.Add(b);
-            Menu.Children.Add(b);
-        }
-    }
-
     void Wire()
     {
         RefreshDisks.Click += async (_, _) => await RefreshSources();
         Elevate.Click += (_, _) => RelaunchAdministrator();
-        Open.Click += (_, _) =>
+        Open.Click += async (_, _) =>
         {
             var d = new OpenFileDialog { Filter = "Дискний дүрс|*.img;*.raw;*.dd|Бүх файл|*.*" };
-            if (d.ShowDialog() == true) try { SelectImage(d.FileName); _ = StartFastScan(); } catch (Exception e) { Status.Text = Explain(e.Message); }
+            if (d.ShowDialog() == true) try { SelectImage(d.FileName); await StartFastScan(); } catch (Exception e) { Status.Text = Explain(e.Message); }
         };
         DeepScan.Click += async (_, _) => await StartDeepScan();
-        Stop.Click += (_, _) => job?.Cancel();
-        Search.TextChanged += (_, _) => view.Refresh();
-        IntactOnly.Checked += (_, _) => { intactOnly = true; view.Refresh(); };
-        IntactOnly.Unchecked += (_, _) => { intactOnly = false; view.Refresh(); };
-        DeletedOnly.Checked += (_, _) => { deletedOnly = true; view.Refresh(); };
-        DeletedOnly.Unchecked += (_, _) => { deletedOnly = false; view.Refresh(); };
+        Stop.Click += (_, _) => CancelWork();
+        FlipTheme.Click += (_, _) => Theme(!dark);
+        VolumeList.SizeChanged += (_, _) => ResizeVolumes();
         OpenRecovered.Click += (_, _) => OpenRecoveredFolder();
-        Table.SelectionChanged += async (_, _) => await Describe();
-        Table.PreviewKeyDown += TableSpace;
         Verify.Click += async (_, _) => await VerifySelected();
         Export.Click += async (_, _) => await RecoverSelected();
-        All.Click += (_, _) =>
-        {
-            var rows = view.Cast<Hit>().Where(h => h.CanSelect).ToList();
-            bool value = rows.Any(h => !h.Chosen);
-            selecting = true;
-            foreach (var h in rows) h.Chosen = value;
-            selecting = false;
-            Update();
-        };
         Repair.Click += async (_, _) => await Inspect(true);
         RepairExport.Click += async (_, _) => await RepairExportFile();
         ToolVerify.Click += async (_, _) => await VerifySelected();
@@ -163,21 +116,31 @@ public partial class Studio : Window
             partitionIndex = PartitionBox.SelectedItem is PartitionInfo p ? p.Index : -1;
         };
         SetThreads(0);
-        Closing += (_, e) => { if (job != null) { closing = true; job.Cancel(); e.Cancel = true; } else { preview?.Cancel(); guard?.Dispose(); EngineHost.Cleanup(); } };
+        SetSector(512);
+        Closing += (_, e) => { if (job != null || sequence != null) { closing = true; CancelWork(); e.Cancel = true; } else { preview?.Cancel(); guard?.Dispose(); EngineHost.Cleanup(); } };
     }
 
     void TableSpace(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Space || Table.SelectedItem is not Hit h || !h.CanSelect) return;
+        if (recovering || e.Key != Key.Space || ((System.Windows.Controls.Primitives.Selector)sender).SelectedItem is not Hit h || !h.CanSelect) return;
         h.Chosen = !h.Chosen;
         e.Handled = true;
     }
 
     async Task RefreshSources()
     {
-        ShowAdminBanner();
-        LoadLogicalDrives();
-        await RefreshDiskList();
+        if (!Idle) return;
+        refreshing = true;
+        HealthBanner.Visibility = Visibility.Collapsed;
+        Status.Text = "Холбогдсон дискүүдийг шалгаж байна…";
+        Update();
+        try
+        {
+            ShowAdminBanner();
+            await RefreshDiskList();
+        }
+        catch (Exception e) { Status.Text = Explain(e.Message); }
+        finally { refreshing = false; Update(); }
     }
 
     void ShowAdminBanner()
@@ -185,7 +148,7 @@ public partial class Studio : Window
         bool admin = IsAdministrator();
         AdminNotice.Visibility = admin ? Visibility.Collapsed : Visibility.Visible;
         Elevate.Visibility = admin ? Visibility.Collapsed : Visibility.Visible;
-        Elevate.IsEnabled = job == null;
+        Elevate.IsEnabled = Idle;
     }
 
     void LoadLogicalDrives()
@@ -194,7 +157,7 @@ public partial class Studio : Window
         volumes.Clear();
         foreach (var drive in DriveInfo.GetDrives().Where(d => d.Name.Length >= 2))
         {
-            if (drive.DriveType is DriveType.CDRom or DriveType.NoRootDirectory) continue;
+            if (drive.DriveType is DriveType.CDRom or DriveType.NoRootDirectory or DriveType.Network) continue;
             var letter = drive.Name[..2];
             long total = 0, free = 0;
             string label = "", fs = "";
@@ -236,30 +199,9 @@ public partial class Studio : Window
             volumes.Add(info);
             VolumeList.Children.Add(VolumeCard(info));
         }
+        ResizeVolumes();
+        VolumeCount.Text = $"({volumes.Count})";
         VolumeEmpty.Visibility = volumes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    Border VolumeCard(LogicalDrive drive)
-    {
-        var card = CardShell();
-        var row = new DockPanel();
-        row.Children.Add(MediaIcon(drive.Icon));
-        var scan = new Button { Content = "Хайлт эхлүүлэх", Style = (Style)FindResource("Primary"), MinWidth = 150, IsEnabled = drive.Ready };
-        DockPanel.SetDock(scan, Dock.Right);
-        scan.Click += async (_, _) => { await SelectLogical(drive); if (source != null) await StartFastScan(); };
-        row.Children.Add(scan);
-        var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = drive.Title, FontWeight = FontWeights.Bold, FontSize = 16 });
-        var meta = new WrapPanel { Margin = new Thickness(0, 6, 0, 6) };
-        meta.Children.Add(Pill(drive.FsBadge));
-        meta.Children.Add(Pill(drive.DriveType == "USB" ? "USB" : drive.Letter.StartsWith("C") ? "Windows" : "Дотоод диск"));
-        meta.Children.Add(Pill(drive.CapacityText));
-        text.Children.Add(meta);
-        var bar = new ProgressBar { Height = 8, Maximum = 100, Value = drive.UsedPercent, Background = (Brush)FindResource("Mist"), Foreground = (Brush)FindResource("Blue"), BorderThickness = new Thickness(0) };
-        text.Children.Add(bar);
-        row.Children.Add(text);
-        card.Child = row;
-        return card;
     }
 
     async Task RefreshDiskList()
@@ -288,7 +230,7 @@ public partial class Studio : Window
             };
             disks.Add(disk);
             DiskList.Children.Add(DiskCard(disk));
-            _ = FillHealth(disk);
+            if (!disk.Offline && disk.Model != "access_denied") _ = FillHealth(disk);
         }
         DiskEmpty.Visibility = disks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (stderr.Contains("Administrator", StringComparison.OrdinalIgnoreCase) ||
@@ -298,81 +240,11 @@ public partial class Studio : Window
             (disks.Count == 0 && code != 0) ||
             !IsAdministrator())
             ShowAdminBanner();
-        if (!IsAdministrator()) ShowAdminBanner();
         LoadLogicalDrives();
         Status.Text = volumes.Count == 0 && disks.Count == 0
             ? "Диск олдсонгүй. Администратор эрхээр нээгээд шинэчилнэ үү."
             : $"{volumes.Count} логик диск, {disks.Count} физик диск олдлоо.";
         Update();
-    }
-
-    Border DiskCard(DiskInfo disk)
-    {
-        var card = CardShell();
-        var row = new DockPanel();
-        row.Children.Add(MediaIcon(disk.Icon));
-        var scan = new Button { Content = "Хайлт эхлүүлэх", Style = (Style)FindResource("Primary"), MinWidth = 150 };
-        DockPanel.SetDock(scan, Dock.Right);
-        scan.Click += async (_, _) => { await SelectPhysical(disk); if (source?.Physical == true) await StartFastScan(); };
-        row.Children.Add(scan);
-        var text = new StackPanel();
-        text.Children.Add(new TextBlock { Text = $"{disk.Title}   ·   {disk.Model}", FontWeight = FontWeights.SemiBold, FontSize = 15 });
-        var meta = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-        meta.Children.Add(Pill(disk.Capacity));
-        meta.Children.Add(Pill(disk.Letters));
-        meta.Children.Add(Pill(disk.BusType));
-        meta.Children.Add(Pill(disk.MediaKind));
-        meta.Children.Add(HealthPill(disk));
-        text.Children.Add(meta);
-        row.Children.Add(text);
-        card.Child = row;
-        return card;
-    }
-
-    Border CardShell() => new()
-    {
-        Background = (Brush)FindResource("Paper"),
-        BorderBrush = (Brush)FindResource("Mist"),
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(14),
-        Margin = new Thickness(0, 0, 0, 8)
-    };
-
-    System.Windows.Shapes.Path MediaIcon(Geometry data) => new()
-    {
-        Data = data, Width = 28, Height = 28, Stretch = Stretch.Uniform,
-        Fill = (Brush)FindResource("Blue"), Margin = new Thickness(0, 0, 14, 0)
-    };
-
-    Border Pill(string text)
-    {
-        var pill = new Border { Style = (Style)FindResource("Pill") };
-        pill.Child = new TextBlock { Text = text, Foreground = (Brush)FindResource("Blue"), FontSize = 13 };
-        return pill;
-    }
-
-    Border HealthPill(DiskInfo disk)
-    {
-        var pill = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 0, 8, 0) };
-        var label = new TextBlock { Text = disk.HealthLabel, FontSize = 13 };
-        if (disk.HealthStatus is "warning" or "critical")
-        {
-            pill.Background = (Brush)FindResource("WarnBg");
-            label.Foreground = (Brush)FindResource("WarnInk");
-        }
-        else if (disk.HealthStatus == "healthy")
-        {
-            pill.SetResourceReference(Border.BackgroundProperty, "SoftBlue");
-            label.Foreground = (Brush)FindResource("Blue");
-        }
-        else
-        {
-            pill.SetResourceReference(Border.BackgroundProperty, "Ice");
-            label.Foreground = (Brush)FindResource("Mute");
-        }
-        pill.Child = label;
-        return pill;
     }
 
     async Task FillHealth(DiskInfo disk)
@@ -386,15 +258,19 @@ public partial class Studio : Window
             var rec = doc.RootElement.TryGetProperty("recommendation_mn", out var r) ? r.GetString() ?? "" : "";
             await Dispatcher.InvokeAsync(() =>
             {
-                var idx = disks.FindIndex(d => d.Number == disk.Number);
-                if (idx >= 0 && idx < DiskList.Children.Count)
-                    DiskList.Children[idx] = DiskCard(disk);
+                var idx = disks.IndexOf(disk);
+                if (idx < 0) return;
+                if (idx < DiskList.Children.Count)
+                {
+                    DiskList.Children.RemoveAt(idx);
+                    DiskList.Children.Insert(idx, DiskCard(disk));
+                }
                 if (disk.HealthStatus is "warning" or "critical")
                 {
                     HealthBanner.Visibility = Visibility.Visible;
-                    HealthBannerText.Text = string.IsNullOrWhiteSpace(rec)
+                    HealthBannerText.Text = disk.Title + " · " + (string.IsNullOrWhiteSpace(rec)
                         ? "Дискний эрүүл мэнд муу байна. Эхлээд «Диск хуулбарлах» ашиглана уу."
-                        : rec;
+                        : rec);
                 }
             });
         }
@@ -417,39 +293,6 @@ public partial class Studio : Window
         Mark(Threads2, threads == 2);
         Mark(Threads4, threads == 4);
         Mark(Threads8, threads == 8);
-    }
-
-    async Task SaveScanSession()
-    {
-        if (source == null || items.Count == 0) { Status.Text = "Хадгалах хайлтын илэрц алга."; return; }
-        var dlg = new SaveFileDialog { Filter = "Хайлтын бүртгэл|*.json", FileName = "rainy-scan.json" };
-        if (dlg.ShowDialog() != true) return;
-        var payload = new
-        {
-            version = 1,
-            source = source.Path,
-            fingerprint = source.Path,
-            mode = "deep-scan",
-            timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-            items = items.Select(h => new { offset = h.Offset, kind = h.Kind, size = h.SizeBytes, integrity = h.State }).ToArray()
-        };
-        await File.WriteAllTextAsync(dlg.FileName, JsonSerializer.Serialize(payload));
-        Status.Text = "Хайлтын үр дүнг хадгаллаа.";
-    }
-
-    async Task LoadScanSession()
-    {
-        var dlg = new OpenFileDialog { Filter = "Хайлтын бүртгэл|*.json" };
-        if (dlg.ShowDialog() != true) return;
-        var (code, stdout, stderr) = await Capture(["--load-session", dlg.FileName]);
-        if (code != 0) { Status.Text = Explain(stderr); return; }
-        ClearResults();
-        ShowPage(1);
-        operation = "--scan-resilient";
-        foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            Receive(line, null);
-        Status.Text = $"{items.Count} илэрцийг хадгалсан хайлтаас нээлээ.";
-        Update();
     }
 
     static bool IsAdministrator()
@@ -481,7 +324,7 @@ public partial class Studio : Window
         }
     }
 
-    async Task SelectLogical(LogicalDrive drive)
+    bool SelectLogical(LogicalDrive drive)
     {
         try
         {
@@ -494,7 +337,7 @@ public partial class Studio : Window
                 LogicalVolume = true,
                 DiskNumber = drive.DiskNumber ?? DiskMap.NumberForPath(drive.DevicePath),
                 SizeBytes = drive.TotalBytes > 0 ? drive.TotalBytes : SafeLength(next),
-                SectorBytes = 512,
+                SectorBytes = disks.FirstOrDefault(d => d.Number == drive.DiskNumber)?.SectorBytes ?? 512,
                 MediaKind = drive.MediaKind,
                 FileSystem = drive.FileSystem
             });
@@ -504,12 +347,12 @@ public partial class Studio : Window
             ShowAdminBanner();
             Status.Text = "Хандах эрх хүрэлцсэнгүй — Администратор эрхээр ажиллуулна уу. " + e.Message;
             Note("Логик диск нээх", "Хориглосон", "err");
-            return;
+            return false;
         }
-        await Task.CompletedTask;
+        return true;
     }
 
-    async Task SelectPhysical(DiskInfo disk)
+    bool SelectPhysical(DiskInfo disk)
     {
         try
         {
@@ -525,8 +368,7 @@ public partial class Studio : Window
                 SectorBytes = disk.SectorBytes,
                 MediaKind = disk.MediaKind
             });
-            SetSector(disk.SectorBytes);
-            await LoadPartitions();
+            return true;
         }
         catch (Exception e)
         {
@@ -534,6 +376,7 @@ public partial class Studio : Window
             Status.Text = "Хандах эрх хүрэлцсэнгүй — Администратор эрхээр ажиллуулна уу";
             Note("Физик диск нээх", "Хориглосон", "err");
             Append(e.Message);
+            return false;
         }
     }
 
@@ -552,7 +395,6 @@ public partial class Studio : Window
             SectorBytes = sector,
             MediaKind = "IMAGE"
         });
-        _ = LoadPartitions();
     }
 
     static long SafeLength(FileStream stream)
@@ -565,6 +407,9 @@ public partial class Studio : Window
         guard?.Dispose();
         guard = next;
         source = state;
+        PartitionBox.ItemsSource = null;
+        partitionIndex = -1;
+        SetSector(state.SectorBytes);
         ClearResults();
         SourceBar.Visibility = Visibility.Visible;
         SourceName.Text = state.DisplayName;
@@ -575,10 +420,10 @@ public partial class Studio : Window
         Update();
     }
 
-    async Task LoadPartitions()
+    async Task<List<PartitionInfo>> LoadPartitions()
     {
-        if (source == null) return;
-        var (code, stdout, _) = await Capture(["--partitions", source.Path]);
+        if (source == null) return [];
+        var (code, stdout, _) = await Capture(["--partitions", source.Path], sequence?.Token ?? default);
         var list = new List<PartitionInfo> { new() { Index = -1, Scheme = "", Type = "", Name = "Бүх диск", StartBytes = 0, LengthBytes = source.SizeBytes } };
         if (code == 0)
         {
@@ -598,6 +443,7 @@ public partial class Studio : Window
         PartitionBox.ItemsSource = list;
         PartitionBox.SelectedIndex = 0;
         partitionIndex = -1;
+        return list;
     }
 
     string[] SourceArgs(string[] command, bool allowPartition, int part = -2)
@@ -624,83 +470,59 @@ public partial class Studio : Window
 
     async Task StartFastScan()
     {
-        if (guard == null || source == null || job != null) return;
-        ClearResults();
+        if (!Idle || source == null || guard == null) return;
+        using var cancel = new CancellationTokenSource();
+        sequence = cancel;
         ShowPage(1);
-        DeepHint.Visibility = Visibility.Collapsed;
-        RecoverBanner.Visibility = Visibility.Collapsed;
         Progress.IsIndeterminate = true;
-        Status.Text = "Хурдан хайлт эхэллээ. Устгасан файлын нэр хэдхэн секундэд гарна.";
+        Status.Text = "Файлын системийг шалгаж байна…";
+        bool incomplete = false;
         try
         {
             if (source.LogicalVolume)
             {
-                await ScanVolumeFilesystem(source.FileSystem, -1);
+                incomplete = await ScanVolumeFilesystem(source.FileSystem, -1) != 0;
             }
             else
             {
-                var parts = await DiscoverPartitions();
-                if (parts.Count > 0)
+                var parts = await LoadPartitions();
+                foreach (var part in parts.Skip(parts.Count > 1 ? 1 : 0))
                 {
-                    foreach (var part in parts)
-                    {
-                        partitionIndex = part;
-                        Status.Text = $"Хуваалт {part} шалгаж байна…   {items.Count} файл";
-                        var kind = await DetectFilesystem(part);
-                        if (kind != null) await ScanVolumeFilesystem(kind, part);
-                    }
-                }
-                else
-                {
-                    var kind = await DetectFilesystem(-1);
-                    if (kind != null) await ScanVolumeFilesystem(kind, -1);
-                    else Status.Text = "Энэ дүрс хуваалтгүй, файлын систем танигдсангүй. «Гүн хайлт» ашиглана уу.";
+                    if (cancel.IsCancellationRequested) break;
+                    partitionIndex = part.Index;
+                    Status.Text = $"{part.Label}   ·   Шалгаж байна…";
+                    var kind = await DetectFilesystem(part.Index);
+                    if (cancel.IsCancellationRequested) break;
+                    if (kind != null && await ScanVolumeFilesystem(kind, part.Index) != 0) incomplete = true;
                 }
             }
+            if (cancel.IsCancellationRequested)
+            {
+                Status.Text = "Хайлт зогссон. Үр дүн дутуу байна.";
+                return;
+            }
+            if (!incomplete) Progress.Value = 1000;
+            DeepHint.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            DeepScan.Style = (Style)FindResource(items.Count == 0 ? (object)"Primary" : typeof(Button));
+            Status.Text = incomplete ? "Хайлт дутуу дууслаа. Тохиргоо хэсгээс бүртгэлийг шалгана уу."
+                : $"Хурдан хайлт дууслаа   ·   {items.Count:N0} файл";
         }
-        catch (Exception e)
+        catch (Exception e) { Status.Text = Explain(e.Message); }
+        finally
         {
-            Status.Text = Explain(e.Message);
+            partitionIndex = -1;
+            Progress.IsIndeterminate = false;
+            sequence = null;
+            Update();
+            if (closing) _ = Dispatcher.InvokeAsync(Close);
         }
-        Progress.IsIndeterminate = false;
-        Progress.Value = 1000;
-        int deleted = items.Count(h => h.Deleted || h.CanRecover);
-        if (deleted == 0)
-        {
-            DeepHint.Visibility = Visibility.Visible;
-            DeepScan.Style = (Style)FindResource("Primary");
-            Status.Text = items.Count == 0
-                ? "Хурдан хайлтаар файл олдсонгүй. «Гүн хайлт хийх» дарж бүх сектороос хайна уу."
-                : Status.Text;
-        }
-        else
-        {
-            DeepScan.Style = (Style)FindResource(typeof(Button));
-            Status.Text = $"Хурдан хайлт дууслаа   ·   {items.Count} файл";
-        }
-        Update();
-    }
-
-    async Task<List<int>> DiscoverPartitions()
-    {
-        var list = new List<int>();
-        if (source == null) return list;
-        var (code, stdout, _) = await Capture(["--partitions", source.Path]);
-        if (code != 0) return list;
-        foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            if (line.StartsWith("index", StringComparison.Ordinal)) continue;
-            var f = line.Split('\t');
-            if (f.Length >= 1 && int.TryParse(f[0], out var idx)) list.Add(idx);
-        }
-        return list;
     }
 
     async Task<string?> DetectFilesystem(int part)
     {
         if (source == null) return null;
         var args = part >= 0 ? new[] { "--partition", part.ToString(), "--geometry", source.Path } : new[] { "--geometry", source.Path };
-        var (code, stdout, _) = await Capture(args);
+        var (code, stdout, _) = await Capture(args, sequence?.Token ?? default);
         if (code != 0) return null;
         bool some(string prefix) => stdout.Split('\n').Any(l => l.StartsWith(prefix + " Some", StringComparison.Ordinal));
         if (some("NTFS") || some("exFAT")) return "NTFS";
@@ -709,40 +531,41 @@ public partial class Studio : Window
         return null;
     }
 
-    async Task ScanVolumeFilesystem(string fs, int part)
+    async Task<int> ScanVolumeFilesystem(string fs, int part)
     {
         var hint = fs.ToUpperInvariant();
         if (hint.Contains("FAT32") || hint == "FAT")
-            await Run(EngineArgs(SourceArgs(["--fat32-deleted"], part >= 0, part)));
+            return await Run(EngineArgs(SourceArgs(["--fat32-deleted"], part >= 0, part)));
         else if (hint.Contains("EXT"))
-            await Run(EngineArgs(SourceArgs(["--ext4-deleted"], part >= 0, part)));
+            return await Run(EngineArgs(SourceArgs(["--ext4-deleted"], part >= 0, part)));
         else if (hint.Contains("NTFS") || hint.Contains("EXFAT"))
-            await Run(EngineArgs(SourceArgs(["--deleted"], part >= 0, part)));
+            return await Run(EngineArgs(SourceArgs(["--deleted"], part >= 0, part)));
         else
         {
             var detected = await DetectFilesystem(part);
-            if (detected != null) await ScanVolumeFilesystem(detected, part);
+            return detected != null ? await ScanVolumeFilesystem(detected, part) : -1;
         }
     }
 
     async Task StartDeepScan()
     {
-        if (guard == null || source == null || job != null) return;
+        if (guard == null || source == null || !Idle) return;
         ShowPage(1);
         DeepHint.Visibility = Visibility.Collapsed;
         Progress.IsIndeterminate = true;
+        Progress.Value = 0;
+        RecoverBanner.Visibility = Visibility.Collapsed;
         if (SmartCarve.IsChecked == true)
             await Run(EngineArgs(["--smart-carve", sector.ToString(), source.Path]));
         else
             await Run(EngineArgs(["--scan-resilient", sector.ToString(), source.Path]));
         Progress.IsIndeterminate = false;
-        if (Progress.Value < 1000) Progress.Value = 1000;
         Update();
     }
 
     internal async Task StartScan(string cmd)
     {
-        if (guard == null || source == null || job != null) return;
+        if (guard == null || source == null || !Idle) return;
         ClearResults();
         ShowPage(1);
         if (cmd == "--scan-resilient")
@@ -768,55 +591,93 @@ public partial class Studio : Window
         await Run(SourceArgs(["--ntfs-journal"], partitionIndex >= 0));
     }
 
+    ExportReceipts receipts = new();
+
     async Task RecoverSelected()
     {
-        if (guard == null || source == null || selected == 0) return;
-        var dlg = new OpenFolderDialog { Title = "Сэргээх хавтсыг сонгоно уу — эх дискээс тусдаа диск эсвэл USB" };
+        if (!Idle || guard == null || source == null || selected == 0) return;
+        var targets = items.Where(h => h.Chosen).ToArray();
+        int hidden = targets.Length - view.Cast<Hit>().Count(h => h.Chosen);
+        if (hidden > 0 && MessageBox.Show($"Сонгосон {targets.Length} файлаас {hidden} нь шүүлтүүрт харагдахгүй байна. Бүгдийг сэргээх үү?",
+            Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        var dlg = new OpenFolderDialog { Title = "Эх дискээс тусдаа диск эсвэл USB дээр хавтас сонгоно уу" };
         if (dlg.ShowDialog() != true) return;
-        var folder = dlg.FolderName;
-        if (!DestinationSafe(folder, out var why))
+        var destination = dlg.FolderName;
+        if (!DestinationSafe(destination, out var why))
         {
-            MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             Status.Text = why;
+            MessageBox.Show(why, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        destLetter = Path.GetPathRoot(folder)?[..2] ?? "";
-        if (destLetter.Length != 2)
+        destLetter = destination[..2];
+        saved = failed = 0;
+        receipts = new ExportReceipts();
+        using var cancel = new CancellationTokenSource();
+        sequence = cancel;
+        recovering = true;
+        RecoverBanner.Visibility = Visibility.Collapsed;
+        Update();
+        try
         {
-            Status.Text = "Хадгалах хавтасны дискний үсгийг тогтоож чадсангүй.";
-            return;
+            foreach (var chunk in targets.Where(h => h.CanSave).Chunk(4096))
+            {
+                if (cancel.IsCancellationRequested) break;
+                string payload = string.Join("\n", chunk.Select(h => Canonical(h.Kind) + " " + h.Offset));
+                int rc = await Run(["--export-batch", destLetter, source.Path], payload);
+                if (rc != 0 && chunk.Any(h => h.Chosen && h.State is not ("Файл байна" or "Бүтэц дутуу")))
+                {
+                    cancel.Cancel();
+                    break;
+                }
+            }
+            foreach (var h in targets.Where(x => x.CanRecover))
+            {
+                if (cancel.IsCancellationRequested) break;
+                int part = h.Partition;
+                string[] args = h.FsKind == "NTFS" ? SourceArgs(["--ntfs-recover", h.Record.ToString(), destLetter], part >= 0, part)
+                    : h.FsKind == "exFAT" ? SourceArgs(["--exfat-recover", h.Record.ToString(), destLetter], part >= 0, part)
+                    : h.FsKind == "ext4" ? SourceArgs(["--ext4-recover", h.Record.ToString(), destLetter], part >= 0, part)
+                    : SourceArgs(["--fat-chain", h.Entry.ToString(), destLetter], part >= 0, part);
+                int rc = await Run(args);
+                if (rc == 0) { h.State = "Хадгалсан"; h.Chosen = false; saved++; }
+                else if (!cancel.IsCancellationRequested) { h.State = "Хадгалаагүй"; h.Notify(); failed++; }
+            }
+            int placed = 0;
+            try { placed = receipts.PlaceIn(destination); }
+            catch (Exception e) { Append(e.Message); }
+            int remaining = targets.Count(h => h.Chosen);
+            bool complete = remaining == 0 && placed == saved;
+            var root = destLetter + "\\";
+            lastExportFolder = placed > 0 ? destination : root;
+            OpenRecovered.Visibility = saved > 0 ? Visibility.Visible : Visibility.Collapsed;
+            RecoverBanner.Visibility = Visibility.Visible;
+            RecoverBanner.SetResourceReference(Border.BackgroundProperty, complete ? "OkBg" : "WarnBg");
+            RecoverBannerTitle.SetResourceReference(ForegroundProperty, complete ? "OkInk" : "WarnInk");
+            RecoverBannerDetail.SetResourceReference(ForegroundProperty, complete ? "OkInk" : "WarnInk");
+            RecoverBannerTitle.Text = cancel.IsCancellationRequested ? "Сэргээлт зогссон" : complete ? "Сэргээлт дууслаа" : "Сэргээлтийн тайлан";
+            RecoverBannerDetail.Text = $"Хавтаст хадгалсан {placed}   ·   Алдаа {failed}   ·   Үлдсэн {remaining}"
+                + (placed > 0 ? $"   ·   {destination}" : "")
+                + (saved > placed ? $"\n{saved - placed} файл {root} дээр байна. Өмнөх файлуудыг дарж бичээгүй." : "");
+            Status.Text = RecoverBannerDetail.Text;
+            ShowPage(1);
         }
-        saved = 0; failed = 0;
-        var carved = items.Where(h => h.Chosen && h.CanSave).ToList();
-        for (int i = 0; i < carved.Count; i += 4096)
+        finally
         {
-            var chunk = carved.Skip(i).Take(4096);
-            var payload = string.Join("\n", chunk.Select(h => Canonical(h.Kind) + " " + h.Offset));
-            await Run(["--export-batch", destLetter, source.Path], payload);
+            recovering = false;
+            sequence = null;
+            Update();
+            if (closing) _ = Dispatcher.InvokeAsync(Close);
         }
-        foreach (var h in items.Where(x => x.Chosen && x.CanRecover).ToList())
-        {
-            int part = h.Partition;
-            string[] args = h.FsKind == "NTFS" ? SourceArgs(["--ntfs-recover", h.Record.ToString(), destLetter], part >= 0, part)
-                : h.FsKind == "exFAT" ? SourceArgs(["--exfat-recover", h.Record.ToString(), destLetter], part >= 0, part)
-                : h.FsKind == "ext4" ? SourceArgs(["--ext4-recover", h.Record.ToString(), destLetter], part >= 0, part)
-                : SourceArgs(["--fat-chain", h.Entry.ToString(), destLetter], part >= 0, part);
-            int rc = await Run(args);
-            if (rc == 0) { h.State = "Хадгалсан"; h.Chosen = false; h.Notify(); saved++; }
-            else failed++;
-        }
-        try { MoveRecovered(folder); } catch (Exception e) { Append(e.Message); }
-        lastExportFolder = folder;
-        RecoverBanner.Visibility = Visibility.Visible;
-        RecoverBannerTitle.Text = saved > 0 ? "Сэргээлт дууслаа" : "Сэргээлт дутуу дууслаа";
-        RecoverBannerDetail.Text = $"{saved} файл сэргээлээ. Хадгалсан хавтас: {folder}";
-        Status.Text = RecoverBannerDetail.Text;
-        ShowPage(1);
     }
 
     bool DestinationSafe(string folder, out string why)
     {
         why = "";
+        if (!ExportReceipts.LocalFolder(folder))
+        {
+            why = "Дотоод диск эсвэл USB дээрх холбоосгүй хавтас сонгоно уу.";
+            return false;
+        }
         int? sourceDisk = source?.DiskNumber ?? (source != null ? DiskMap.NumberForPath(source.Path) : null);
         int? destDisk = DiskMap.NumberForPath(folder);
         if (sourceDisk != null && destDisk != null && sourceDisk == destDisk)
@@ -839,26 +700,13 @@ public partial class Studio : Window
         return true;
     }
 
-    void MoveRecovered(string folder)
-    {
-        if (destLetter.Length != 2) return;
-        var root = destLetter + "\\";
-        if (string.Equals(Path.GetFullPath(folder).TrimEnd('\\'), Path.GetFullPath(root).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-            return;
-        Directory.CreateDirectory(folder);
-        foreach (var file in Directory.GetFiles(root, "Rainy-*"))
-        {
-            var dest = Path.Combine(folder, Path.GetFileName(file));
-            if (!File.Exists(dest)) File.Move(file, dest);
-        }
-    }
-
     async Task VerifySelected()
     {
-        var h = Table.SelectedItem as Hit ?? items.FirstOrDefault(x => x.Chosen);
-        if (guard == null || source == null || h == null || !h.CanSave) return;
+        var h = Table.SelectedItem as Hit;
+        if (!Idle || guard == null || source == null || h == null || !h.CanSave) return;
         int rc = await Run(["--verify", Canonical(h.Kind), h.Offset.ToString(), source.Path], null, h);
-        if (rc != 0) { h.State = "Батлаагүй"; h.Notify(); }
+        if (rc != 0) { h.State = "Батлаагүй"; h.CheckedExtent = false; h.Notify(); }
+        if (intactOnly) ApplyFilters();
     }
 
     static string Canonical(string kind) => kind switch
@@ -923,9 +771,21 @@ public partial class Studio : Window
 
     async Task Describe()
     {
-        preview?.Cancel(); Photo.Source = null; Hex.Text = ""; Detail.Text = ""; TextPreview.Text = ""; PreviewStatus.Text = "Шалгах боломжгүй"; Update();
+        preview?.Cancel();
+        Photo.Source = null;
+        PreviewIcon.Visibility = Visibility.Visible;
+        PreviewIcon.Data = Icons.File;
+        HexBox.Visibility = Visibility.Collapsed;
+        Hex.Text = Detail.Text = TextPreview.Text = PreviewName.Text = "";
+        PreviewStatus.Text = "Жагсаалтаас файл сонгоно уу.";
+        Update();
         if (Table.SelectedItem is not Hit h || guard == null) return;
-        Detail.Text = h.Name + "\n" + h.Kind + "   ·   " + h.Size + "\n\n" + h.Folder;
+        PreviewName.Text = h.Name;
+        PreviewIcon.Data = h.Icon;
+        PreviewStatus.Text = h.State;
+        Detail.Text = $"{h.Kind}   ·   {h.Size}\n\nАнхны зам\n{h.Folder}";
+        if (h.FsKind != "") Detail.Text += $"\n\n{h.FsKind}   ·   № {h.OffsetText}";
+        if (h.Partition >= 0) Detail.Text += $"\nХуваалт {h.Partition}";
         if (!h.CanSave) { Detail.Text += "\n\nФайлын бүртгэл. Өгөгдлийн байрлал батлагдаагүй."; return; }
         Detail.Text += $"\n\nБайт хаяг   {h.Offset:N0}   ({h.OffsetText})";
         var token = new CancellationTokenSource(TimeSpan.FromSeconds(6));
@@ -933,16 +793,18 @@ public partial class Studio : Window
         try
         {
             long previewLen = h.Kind is "JPEG" or "PNG" or "GIF" or "GIF87a" or "GIF89a" or "BMP" ? Math.Min(Math.Max(h.SizeBytes, 4096), 4L << 20) : 8192;
-            if (previewLen <= 0) previewLen = 8192;
-            var (code, stdout, _) = await Capture(["--preview", guard.Name, "--offset", h.Offset.ToString(), "--length", previewLen.ToString(), "--json"]);
+            if (source != null && source.SizeBytes > h.Offset) previewLen = Math.Min(previewLen, source.SizeBytes - h.Offset);
+            if (previewLen <= 0) return;
+            await Task.Delay(120, token.Token);
+            var (code, stdout, _) = await Capture(["--preview", guard.Name, "--offset", h.Offset.ToString(), "--length", previewLen.ToString(), "--json"], token.Token);
             if (token.IsCancellationRequested) return;
             if (code == 0 && stdout.TrimStart().StartsWith('{'))
             {
                 using var doc = JsonDocument.Parse(stdout);
                 var root = doc.RootElement;
                 var status = root.TryGetProperty("status", out var st) ? st.GetString() : "unknown";
-                PreviewStatus.Text = status switch { "intact" => "Бүрэн", "partial" => "Хэсэгчилсэн", _ => "Шалгах боломжгүй" };
-                if (root.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
+                PreviewStatus.Text = status switch { "intact" => "Дүрсний төгсгөл илэрсэн", "partial" => "Хэсэгчилсэн харагдац", _ => h.State };
+                if (h.Category != "Зураг" && root.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
                     TextPreview.Text = tx.GetString();
                 if (root.TryGetProperty("hex", out var hex) && hex.ValueKind == JsonValueKind.Array)
                 {
@@ -954,27 +816,30 @@ public partial class Studio : Window
                         return $"{off:X8}  {hx}  {ascii}";
                     }));
                 }
-                if (root.TryGetProperty("image_base64", out var b64) && b64.ValueKind == JsonValueKind.String)
+                if (h.Kind is ("BMP" or "GIF" or "GIF87a" or "GIF89a") && root.TryGetProperty("image_base64", out var b64) && b64.ValueKind == JsonValueKind.String)
                 {
                     var bytes = Convert.FromBase64String(b64.GetString() ?? "");
                     using var ms = new MemoryStream(bytes);
                     var bmp = new BitmapImage();
                     bmp.BeginInit();
+                    bmp.DecodePixelWidth = 480;
                     bmp.CacheOption = BitmapCacheOption.OnLoad;
                     bmp.StreamSource = ms;
                     bmp.EndInit();
                     bmp.Freeze();
+                    PreviewIcon.Visibility = Visibility.Collapsed;
                     Photo.Source = bmp;
                     return;
                 }
             }
-            var data = new byte[64];
-            int n = await RandomAccess.ReadAsync(guard.SafeFileHandle, data, h.Offset, token.Token);
-            if (token.IsCancellationRequested) return;
-            if (string.IsNullOrEmpty(Hex.Text))
+            if (string.IsNullOrEmpty(Hex.Text) && source is { Physical: false, LogicalVolume: false })
+            {
+                var data = new byte[64];
+                int n = await RandomAccess.ReadAsync(guard.SafeFileHandle, data, h.Offset, token.Token);
+                if (token.IsCancellationRequested) return;
                 Hex.Text = string.Join("\n", data.Take(n).Chunk(8).Select(a => BitConverter.ToString(a).Replace('-', ' ')));
+            }
             if (h.Kind is not ("JPEG" or "PNG")) return;
-            await Task.Delay(180, token.Token);
             using var p = new Process { StartInfo = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true } };
             foreach (var a in new[] { "--thumbnail", guard.Name, h.Offset.ToString(), h.Kind }) p.StartInfo.ArgumentList.Add(a);
             p.Start();
@@ -988,6 +853,7 @@ public partial class Studio : Window
             using var reader = new BinaryReader(result);
             int w = reader.ReadInt32(), height = reader.ReadInt32(), ow = reader.ReadInt32(), oh = reader.ReadInt32();
             if (w is < 1 or > 481 || height is < 1 or > 481 || result.Length != 16 + w * height * 4) return;
+            PreviewIcon.Visibility = Visibility.Collapsed;
             Photo.Source = BitmapSource.Create(w, height, 96, 96, PixelFormats.Bgra32, null, reader.ReadBytes(w * height * 4), w * 4);
             Detail.Text += $"\n{ow} × {oh} px";
         }
@@ -995,99 +861,42 @@ public partial class Studio : Window
         {
             if (!token.IsCancellationRequested) Detail.Text += "\nЗургийг харуулж чадсангүй";
         }
-        finally { if (preview == token) preview = null; token.Dispose(); }
-    }
-
-    void Theme(bool night)
-    {
-        dark = night;
-        var keys = new[] { "Paper", "Ice", "Mist", "Blue", "BlueHover", "Ink", "Mute", "SoftBlue", "NavActive", "WarnBg", "WarnInk", "ErrBg", "ErrInk", "OkBg", "OkInk", "ReadOk", "ReadBad", "ReadWait", "Canvas" };
-        var colors = dark
-            ? new[] { "#0E1F38", "#152B4B", "#25416B", "#2F75FF", "#4C8AFF", "#FFFFFF", "#A9C0E0", "#1B3A66", "#1E3F70", "#3A2A12", "#F0C27A", "#3A1C24", "#F0A0AC", "#143524", "#8EE0B0", "#2F75FF", "#F0C27A", "#25416B", "#0E1F38" }
-            : new[] { "#FFFFFF", "#F4F8FF", "#D5E3F6", "#1257DB", "#0F49B8", "#102746", "#506784", "#E8F0FE", "#E3EEFF", "#FFF3DB", "#894500", "#FFF0F2", "#AE243B", "#E5F7EC", "#0F7A3A", "#1257DB", "#D97706", "#D5E3F6", "#FFFFFF" };
-        for (int i = 0; i < keys.Length; i++)
-            Resources[keys[i]] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(colors[i]));
-        LightCheck.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
-        DarkCheck.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
-        LogoFill.Fill = dark ? Brushes.White : (Brush)FindResource("Blue");
-        ShowPage(page);
-    }
-
-    void ShowPage(int index)
-    {
-        page = index;
-        TitleText.Text = titles[index];
-        foreach (var el in pages) el.Visibility = Visibility.Collapsed;
-        pages[index].Visibility = Visibility.Visible;
-        for (int i = 0; i < nav.Count; i++)
+        finally
         {
-            bool on = i == index;
-            nav[i].Background = on ? (Brush)FindResource("NavActive") : Brushes.Transparent;
-            if (nav[i].Content is StackPanel line)
+            if (preview == token)
             {
-                if (line.Children[0] is System.Windows.Shapes.Path icon)
-                    icon.Fill = on ? (Brush)FindResource("Blue") : (Brush)FindResource("Mute");
-                if (line.Children[1] is TextBlock label)
-                {
-                    label.Foreground = on ? (Brush)FindResource("Blue") : (Brush)FindResource("Ink");
-                    label.FontWeight = on ? FontWeights.Bold : FontWeights.SemiBold;
-                }
+                preview = null;
+                HexBox.Visibility = Hex.Text == "" ? Visibility.Collapsed : Visibility.Visible;
             }
+            token.Dispose();
         }
-        Guide.Text = $"Харагдац     {(dark ? "Бараан" : "Цайвар")}\nСекторын хэмжээ     {sector} байт\nЭх файл     Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй";
-        ToolsSource.Text = source == null ? "Эх үүсвэр сонгоогүй" : source.DisplayName;
-        Update();
     }
 
     void Update()
     {
-        bool idle = job == null;
+        bool idle = Idle;
         bool has = guard != null && source != null;
-        Stop.IsEnabled = !idle;
-        Open.IsEnabled = RefreshDisks.IsEnabled = idle;
-        DeepScan.IsEnabled = idle && has;
-        Export.IsEnabled = idle && selected > 0;
-        ExportWhy.Text = selected == 0 ? "Сэргээхийн тулд дор хаяж нэг файл чагтална уу." : "";
-        Verify.IsEnabled = ToolVerify.IsEnabled = idle && Table.SelectedItem is Hit { CanSave: true };
-        Table.IsEnabled = true;
-        Count.Text = $"Сонгосон {selected} / {FormatBytes(items.Where(h => h.Chosen).Sum(h => h.SizeBytes))}   ·   {items.Count} файл";
-        LiveStats.Text = job != null
-            ? $"Хайж байна   ·   {items.Count} файл   ·   Уншаагүй {bad}"
-            : $"{items.Count} файл   ·   Уншаагүй {bad}";
-        CapPill.Visibility = capped ? Visibility.Visible : Visibility.Collapsed;
-        RefreshCategoryChips();
-        ImageDisk.IsEnabled = idle && has;
-        Repair.IsEnabled = RepairExport.IsEnabled = idle;
-        Elevate.IsEnabled = idle;
+        Stop.Visibility = Progress.Visibility = job == null && sequence == null ? Visibility.Collapsed : Visibility.Visible;
+        Open.IsEnabled = RefreshDisks.IsEnabled = VolumeList.IsEnabled = DiskList.IsEnabled = idle;
+        DeepScan.IsEnabled = ImageDisk.IsEnabled = Ext4Scan.IsEnabled = Geometry.IsEnabled = ToolJournal.IsEnabled = idle && has;
+        Export.IsEnabled = idle && has && selected > 0;
+        Verify.IsEnabled = ToolVerify.IsEnabled = Reassemble.IsEnabled = idle && has && Table.SelectedItem is Hit { CanSave: true };
+        ThreadsAuto.IsEnabled = Threads1.IsEnabled = Threads2.IsEnabled = Threads4.IsEnabled = Threads8.IsEnabled = idle;
+        Table.IsEnabled = Tiles.IsEnabled = !recovering;
+        Repair.IsEnabled = RepairExport.IsEnabled = Elevate.IsEnabled = idle;
+        LoadScan.IsEnabled = idle && has;
+        SaveScan.IsEnabled = idle && has && items.Count > 0;
+        PartitionBox.IsEnabled = Sector512.IsEnabled = Sector4096.IsEnabled = SmartCarve.IsEnabled = idle;
+        RefreshResults();
     }
 
     string Selection() => string.Join("\n", items.Where(h => h.Chosen && h.CanSave).Select(h => Canonical(h.Kind) + " " + h.Offset));
-
-    bool Match(object obj)
-    {
-        var h = (Hit)obj;
-        if (category != "Бүгд" && category != "Устгасан" && CategoryOf(h) != category) return false;
-        if (category == "Устгасан" && !(h.Deleted || h.CanRecover)) return false;
-        if (deletedOnly && !(h.Deleted || h.CanRecover || h.CanSave)) return false;
-        if (intactOnly && !IsIntact(h)) return false;
-        var q = Search.Text.Trim();
-        if (q.Length == 0) return true;
-        return (h.Name + " " + h.Folder + " " + h.Kind + " " + h.Offset + " " + h.OffsetText).Contains(q, StringComparison.OrdinalIgnoreCase);
-    }
-
-    void ClearResults()
-    {
-        preview?.Cancel(); Photo.Source = null; Hex.Text = Detail.Text = "";
-        items.Clear(); offsets.Clear(); carveNames.Clear(); selected = 0; bad = 0; capped = false; Search.Clear(); Progress.Value = 0;
-        badRegions.Clear();
-        DeepHint.Visibility = Visibility.Collapsed;
-        RecoverBanner.Visibility = Visibility.Collapsed;
-    }
 
     void Append(string line)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
         if (Log.Text.Length > 60000) Log.Clear();
+        if (logs.Count > 2000) logs.Clear();
         Log.AppendText(line + Environment.NewLine);
         logs.Add(new LogEntry { Event = line.Length > 180 ? line[..180] : line, Time = DateTime.Now.ToString("HH:mm:ss"), Status = "Мэдээлэл", Tone = "info" });
         lastError = line;
@@ -1095,19 +904,6 @@ public partial class Studio : Window
 
     void Note(string ev, string status, string tone) =>
         logs.Add(new LogEntry { Event = ev, Time = DateTime.Now.ToString("HH:mm:ss"), Status = status, Tone = tone });
-
-    void Add(Hit h)
-    {
-        if (items.Count >= MaxRows) { capped = true; return; }
-        bool was = false;
-        h.PropertyChanged += (_, _) =>
-        {
-            if (was != h.Chosen) selected += h.Chosen ? 1 : -1;
-            was = h.Chosen;
-            if (!selecting) Update();
-        };
-        items.Add(h);
-    }
 
     string CarveName(string kind)
     {
@@ -1167,9 +963,9 @@ public partial class Studio : Window
         {
             case "found" when f.Length >= 3:
                 if (items.Count >= MaxRows) { capped = true; return; }
-                if (!string.IsNullOrWhiteSpace(f[2]) && long.TryParse(f[1], out var at) && offsets.Add(at))
+                if (!string.IsNullOrWhiteSpace(f[2]) && long.TryParse(f[1], out var at) && !byOffset.ContainsKey(at))
                 {
-                    var hit = new Hit { Offset = at, Kind = f[2], Name = CarveName(f[2]), Deleted = true, State = "Илэрсэн" };
+                    var hit = new Hit { Offset = at, Kind = f[2], Name = CarveName(f[2]), State = "Илэрсэн" };
                     if (f.Length >= 4 && long.TryParse(f[3], out var loadedSize) && loadedSize > 0)
                     {
                         hit.SizeBytes = loadedSize;
@@ -1179,9 +975,9 @@ public partial class Studio : Window
                     Add(hit);
                 }
                 return;
-            case "reassembled" when f.Length >= 4 && long.TryParse(f[1], out var start):
-                if (offsets.Add(start))
-                    Add(new Hit { Offset = start, Kind = f[2], Name = CarveName(f[2]), Size = long.TryParse(f[4], out var n) ? FormatBytes(n) : "—", SizeBytes = n, State = f[3], Deleted = true });
+            case "reassembled" when f.Length >= 5 && long.TryParse(f[1], out var start):
+                if (!byOffset.ContainsKey(start))
+                    Add(new Hit { Offset = start, Kind = f[2], Name = CarveName(f[2]), Size = long.TryParse(f[4], out var n) ? FormatBytes(n) : "—", SizeBytes = n, State = "Нэгтгэсэн" });
                 break;
             case "bad" when f.Length >= 3 && long.TryParse(f[1], out var badAt) && long.TryParse(f[2], out var badLen):
                 bad++;
@@ -1196,14 +992,22 @@ public partial class Studio : Window
                 Status.Text = $"Хайж байна   {Progress.Value / 10:F1}%   /   {items.Count} файл   /   Уншаагүй {bad}";
                 Update();
                 return;
+            case "reused" when operation == "--export-batch" && f.Length == 3 && long.TryParse(f[1], out var reusedAt):
+                receipts.Reused(reusedAt);
+                return;
+            case "recovered-candidate" when recovering && operation is ("--ntfs-recover" or "--exfat-recover" or "--ext4-recover") && f.Length == 4:
+            case "assembled-candidate" when recovering && operation == "--fat-chain" && f.Length == 3:
+                receipts.Created(f[1]);
+                return;
             case "exported-candidate" when operation == "--export-batch" && f.Length == 4:
-                saved++;
                 var stem = Path.GetFileNameWithoutExtension(f[1]);
                 if (stem.StartsWith("Rainy-", StringComparison.Ordinal) &&
                     long.TryParse(stem.AsSpan(6), System.Globalization.NumberStyles.HexNumber,
                         System.Globalization.CultureInfo.InvariantCulture, out var written) &&
-                    items.FirstOrDefault(h => h.Offset == written && h.Chosen) is Hit done)
+                    byOffset.TryGetValue(written, out var done) && done.Chosen)
                 {
+                    saved++;
+                    receipts.Created(f[1], written);
                     done.State = "Хадгалсан";
                     if (long.TryParse(f[2], out var bytes)) { done.Size = FormatBytes(bytes); done.SizeBytes = bytes; }
                     done.Chosen = false;
@@ -1212,7 +1016,7 @@ public partial class Studio : Window
             case "failed" when operation == "--export-batch" && f.Length == 4:
                 failed++;
                 if (long.TryParse(f[1], out var failedAt) &&
-                    items.FirstOrDefault(h => h.Offset == failedAt && Canonical(h.Kind) == Canonical(f[2])) is Hit fail)
+                    byOffset.TryGetValue(failedAt, out var fail) && Canonical(fail.Kind) == Canonical(f[2]))
                 {
                     fail.State = f[3] switch
                     {
@@ -1225,8 +1029,12 @@ public partial class Studio : Window
                 }
                 break;
             case "readable" when check != null && f.Length == 4 && long.TryParse(f[3], out var size):
-                check.Size = FormatBytes(size); check.SizeBytes = size; check.State = "Шалгасан"; check.Notify();
-                if (Table.SelectedItem == check) Detail.Text = check.Name + "\n" + check.Kind + "   ·   " + check.Size + "\n\n" + check.Folder;
+                check.Size = FormatBytes(size); check.SizeBytes = size; check.State = "Шалгасан"; check.CheckedExtent = true; check.Notify();
+                if (Table.SelectedItem == check)
+                {
+                    PreviewStatus.Text = "Хязгаарыг шалгасан";
+                    Detail.Text = $"{check.Kind}   ·   {check.Size}\n\nАнхны зам\n{check.Folder}\n\nБайт хаяг   {check.OffsetText}";
+                }
                 break;
         }
         if (line.StartsWith('{') && line.Contains("\"event\":\"progress\"", StringComparison.Ordinal))
@@ -1255,18 +1063,23 @@ public partial class Studio : Window
                 Progress.Value = Math.Clamp(pct.GetDouble() * 10.0, 0, 1000);
             }
             else Progress.IsIndeterminate = true;
-            LiveStats.Text = known
-                ? $"{FormatBytes(scanned)} / {FormatBytes(total)}   ·   {rate:0.00} MB/s   ·   {Math.Max(found, items.Count)} илэрц"
-                : $"{FormatBytes(scanned)} уншсан   ·   {rate:0.00} MB/s   ·   {items.Count} илэрц";
-            Status.Text = LiveStats.Text;
-            Update();
+            Status.Text = known
+                ? $"{FormatBytes(scanned)} / {FormatBytes(total)}   ·   {rate:0.00} MiB/s   ·   {Math.Max(found, items.Count)} илэрц"
+                : $"{FormatBytes(scanned)} уншсан   ·   {rate:0.00} MiB/s   ·   {items.Count} илэрц";
+            if (known && root.TryGetProperty("eta_seconds", out var eta) && eta.ValueKind == JsonValueKind.Number &&
+                eta.GetDouble() is > 0 and < 8640000)
+            {
+                var remaining = TimeSpan.FromSeconds(eta.GetDouble());
+                Status.Text += $"   ·   Үлдсэн {(int)remaining.TotalHours:00}:{remaining.Minutes:00}:{remaining.Seconds:00}";
+            }
+            RefreshResults();
         }
         catch { Append(line); }
     }
 
     static void Terminate(Process p) { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (Exception) { } }
 
-    async Task<(int Code, string Stdout, string Stderr)> Capture(string[] args)
+    async Task<(int Code, string Stdout, string Stderr)> Capture(string[] args, CancellationToken token = default)
     {
         using var p = new Process
         {
@@ -1279,7 +1092,9 @@ public partial class Studio : Window
         foreach (var arg in args) p.StartInfo.ArgumentList.Add(arg);
         try
         {
+            token.ThrowIfCancellationRequested();
             p.Start();
+            using var registration = token.Register(() => Terminate(p));
             var stdout = p.StandardOutput.ReadToEndAsync();
             var stderr = p.StandardError.ReadToEndAsync();
             await p.WaitForExitAsync();
@@ -1293,7 +1108,7 @@ public partial class Studio : Window
 
     internal async Task<int> Run(string[] args, string? input = null, Hit? check = null)
     {
-        if (job != null) return -1;
+        if (job != null || sequence?.IsCancellationRequested == true) return -1;
         using var cancel = new CancellationTokenSource();
         job = cancel;
         operation = args.FirstOrDefault(a => a.StartsWith("--", StringComparison.Ordinal) && a is not ("--progress-jsonl" or "--threads" or "--partition" or "--volume-offset" or "--volume-length")) ?? args[0];
@@ -1354,11 +1169,11 @@ public partial class Studio : Window
                 Status.Text = $"{(bad == 0 ? "Хайлт дууслаа" : "Хэсэгчлэн дууслаа")}   ·   {items.Count} илэрц   ·   Уншаагүй {bad}" + (capped ? "   ·   25 000 илэрц харууллаа" : "");
             }
             else Status.Text = check != null ? "Байршил, уртыг шалгалаа. Агуулга бүрэн эсэхийг батлаагүй." : "Шалгалт дууслаа";
-            Note(operation ?? "ажиллагаа", p.ExitCode == 0 ? "Дууссан" : "Алдаа", p.ExitCode == 0 ? "ok" : "err");
-            return p.ExitCode;
+            Note(operation ?? "ажиллагаа", cancel.IsCancellationRequested ? "Зогссон" : p.ExitCode == 0 ? "Дууссан" : "Алдаа", p.ExitCode == 0 ? "ok" : "err");
+            return cancel.IsCancellationRequested ? -1 : p.ExitCode;
         }
         catch (Exception e) { Terminate(p); Append(e.Message); Status.Text = Explain(e.Message); return -1; }
-        finally { job = null; Progress.IsIndeterminate = false; Update(); if (closing) _ = Dispatcher.InvokeAsync(Close); }
+        finally { job = null; Progress.IsIndeterminate = false; Update(); if (closing && sequence == null) _ = Dispatcher.InvokeAsync(Close); }
     }
 
     static string Explain(string raw)
@@ -1383,53 +1198,7 @@ public partial class Studio : Window
         b.SetResourceReference(ForegroundProperty, on ? "Blue" : "Ink");
     }
 
-    void BuildCategoryChips()
-    {
-        CategoryBar.Children.Clear();
-        foreach (var name in new[] { "Бүгд", "Зураг", "Видео", "Аудио", "Баримт", "Архив", "Бусад", "Устгасан" })
-        {
-            var chip = name;
-            var button = new Button { Margin = new Thickness(0, 0, 8, 8), Padding = new Thickness(10, 6, 10, 6), MinHeight = 36, Tag = chip };
-            button.Click += (_, _) => { category = chip; view.Refresh(); RefreshCategoryChips(); };
-            CategoryBar.Children.Add(button);
-        }
-        RefreshCategoryChips();
-    }
-
-    void RefreshCategoryChips()
-    {
-        foreach (var child in CategoryBar.Children.OfType<Button>())
-        {
-            var name = (string)child.Tag;
-            int count = name == "Бүгд" ? items.Count
-                : name == "Устгасан" ? items.Count(h => h.Deleted || h.CanRecover)
-                : items.Count(h => CategoryOf(h) == name);
-            var line = new StackPanel { Orientation = Orientation.Horizontal };
-            var icon = new System.Windows.Shapes.Path
-            {
-                Data = name switch
-                {
-                    "Зураг" => Icons.Photo,
-                    "Видео" => Icons.Video,
-                    "Аудио" => Icons.Audio,
-                    "Баримт" => Icons.Pdf,
-                    "Архив" => Icons.Zip,
-                    "Устгасан" => Icons.Folder,
-                    _ => Icons.Search
-                },
-                Width = 14, Height = 14, Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center
-            };
-            icon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, name == category ? "Blue" : "Mute");
-            line.Children.Add(icon);
-            line.Children.Add(new TextBlock { Text = $"{name}  {count}", VerticalAlignment = VerticalAlignment.Center, FontSize = 13 });
-            child.Content = line;
-            Mark(child, name == category);
-        }
-    }
-
-    static string CategoryOf(Hit h) => CategoryOfKind(h.Kind);
-
-    static string CategoryOfKind(string kind)
+    internal static string CategoryOfKind(string kind)
     {
         var k = kind.ToUpperInvariant();
         if (k is "JPEG" or "JPG" or "JPE" or "PNG" or "GIF" or "GIF87A" or "GIF89A" or "BMP" or "TIFF" or "TIFF-LE" or "TIFF-BE" or "WEBP" or "CR2" or "CR3" or "NEF" or "ARW" or "DNG" or "RAF" or "HEIC" or "HEIX" or "AVIF" or "PSD" or "ICO") return "Зураг";
@@ -1439,10 +1208,6 @@ public partial class Studio : Window
         if (k is "ZIP" or "7Z" or "RAR" or "RAR4" or "RAR5" or "GZIP" or "CAB") return "Архив";
         return "Бусад";
     }
-
-    static bool IsIntact(Hit h) =>
-        h.State is not ("Батлаагүй" or "Бүтэц дутуу" or "Хадгалаагүй") &&
-        (h.CanSave || h.CanRecover || h.SizeBytes > 0 || h.State is "Шалгасан" or "Бүрэн" or "Хадгалсан" or "Илэрсэн" or "Устгасан");
 
     void OpenRecoveredFolder()
     {
@@ -1502,10 +1267,12 @@ public partial class Studio : Window
             operation = "--ext4-deleted";
             Receive("12\t21\t1\tfree\textent.txt\textent.txt", null);
             if (!items.Any(h => h.Name == "extent.txt" && h.FsKind == "ext4")) throw new Exception("ext4 UI");
+            CheckWorkspace();
             Theme(false);
             ShowPage(2); ShowPage(3); ShowPage(0);
             if (dark || Home.Visibility != Visibility.Visible) throw new Exception("navigation failed");
             if (Menu.Children.Count != 4) throw new Exception("sidebar");
+            await LayoutCheck();
         }
         finally { guard?.Dispose(); guard = null; File.Delete(path); }
     }

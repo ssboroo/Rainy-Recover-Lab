@@ -12,16 +12,20 @@ Offline portable data recovery and SSD/NAND research platform.
 
 ## Windows desktop
 
+[Windows build and user guide in Mongolian](WINDOWS-MN.md)
+
 Download the **RainyRecoverLab-win-x64-portable** artifact (`RainyRecoverLab-Portable.exe`, optional `RainyRecoverLab-win-x64-portable.zip`, and `SHA256SUMS.txt`) from a successful Windows Actions run. Copy the single **RainyRecoverLab-Portable.exe** file to a USB drive or a working disk that is not the disk being recovered. Double-click it and accept the Administrator prompt. The self-contained WPF client extracts the embedded Rust engine to a private temp folder, checks its SHA-256, and deletes that folder on exit. The app keeps session state in memory and does not write settings to the registry, AppData, or the source disk.
 
-1. **Диск сонгох** lists Windows logical drives first (`C:`, `D:`, USB), then physical disks and `.img` / `.dd` files. Each card has **Хайлт эхлүүлэх**.
+1. **Нүүр** opens an IMG, RAW or DD image and lists available logical drives and physical disks. Use **Хайлт эхлүүлэх** on a drive card.
 2. Quick search auto-detects NTFS, exFAT, FAT32, and ext4. Physical disks and images run `--partitions` first so GPT/MBR offset 0 is never scanned as a filesystem. **Гүн хайлт** is available on the results toolbar.
-3. Results stream live. Recover selected files to a folder on a different physical disk.
-4. **Зогсоох** ends the worker. Interrupted copies may leave `.partial` files. The session log is transient.
+3. **Олдсон файлууд** groups results by original folder and type. Use Ctrl+F to search and Esc to clear the query. The table and 24-item card pages share the same selection and sorting. The first 25,000 rows are displayed. **Устгасан** filters filesystem records. **Шалгасан** means a successful extent check only.
+4. Recover to another physical disk. Only newly published files identified in this batch are moved into the chosen folder. Reused files, conflicts and session records stay at the destination root. The banner reports files left there.
+5. Desktop JSON v2 stores scan metadata including original names, parent paths and filesystem identifiers. Select the same source before loading. Path and length checks cannot distinguish substituted media with identical metadata. Legacy v1 signature sessions require a matching source path. Reopening results does not resume an interrupted scan.
+6. **Зогсоох** ends the worker. Interrupted copies may leave `.partial` files. The session log is transient.
 
 Light and dark themes apply to the current session. JPEG/PNG previews use a bounded child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit.
 
-JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, RAID reconstruction or NAND access is included.
+The preview process can inherit the application’s privileges. It is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, RAID reconstruction or NAND access is included.
 
 ## Media error handling and batch selection
 

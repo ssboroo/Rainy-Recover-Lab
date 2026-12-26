@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400" role="img" aria-label="Rainy Recover Lab">
+  <defs>
+    <linearGradient id="rain" x1="0.82" y1="0.08" x2="0.16" y2="0.95">
+      <stop stop-color="#00B3FF"/>
+      <stop offset=".46" stop-color="#006DF5"/>
+      <stop offset="1" stop-color="#0023CB"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#rain)" fill-rule="evenodd" d="M202 20 C154 86 69 178 69 247 C69 319.4 127.6 379 200 379 C272.4 379 331 319.4 331 247 C331 178 251 85 202 20 Z M294 249 A74 74 0 1 1 146 249 A74 74 0 1 1 294 249 Z M235 249 A15 15 0 1 1 205 249 A15 15 0 1 1 235 249 Z"/>
+</svg>

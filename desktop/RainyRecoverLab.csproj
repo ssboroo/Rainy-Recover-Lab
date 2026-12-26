@@ -9,6 +9,7 @@
     <Product>Rainy Recover Lab</Product>
     <Company>Rainy Studio</Company>
     <Copyright>Copyright (c) 2026 Rainy Studio. All rights reserved.</Copyright>
+    <ApplicationIcon>Assets\RainDisk.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
@@ -23,6 +24,7 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\RainDisk.ico" />
     <AssemblyMetadata Include="EngineSha256" Value="$(EngineSha256)" />
   </ItemGroup>
   <ItemGroup Condition="Exists('EmbeddedEngine\rainy-recover.exe')">

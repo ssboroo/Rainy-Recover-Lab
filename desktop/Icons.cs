@@ -2,11 +2,13 @@ using System.Windows.Media;
 
 namespace RainyRecoverLab;
 
-static class Icons
+public static class Icons
 {
-    public static readonly Geometry Droplet = Parse("M16,2.2 C16,2.2 6.2,13.4 6.2,19.4 C6.2,24.8 10.6,29.2 16,29.2 C21.4,29.2 25.8,24.8 25.8,19.4 C25.8,13.4 16,2.2 16,2.2 Z");
-    public static readonly Geometry DropletArc = Parse("M11.2,19.6 A5.1,5.1 0 1 1 18.8,23.6");
-    public static readonly Geometry Disk = Parse("M6,8 H26 V24 H6 Z M9,12 H23 V15 H9 Z M9,18 H18 V21 H9 Z");
+    public static readonly Geometry RainDisk = Parse("F0 M202 20 C154 86 69 178 69 247 C69 319.4 127.6 379 200 379 C272.4 379 331 319.4 331 247 C331 178 251 85 202 20 Z M294 249 A74 74 0 1 1 146 249 A74 74 0 1 1 294 249 Z M235 249 A15 15 0 1 1 205 249 A15 15 0 1 1 235 249 Z");
+    public static readonly Geometry Home = Parse("M4,15 L16,4 28,15 V28 H20 V19 H12 V28 H4 Z");
+    public static readonly Geometry Stack = Parse("M3,10 L16,4 29,10 16,16Z M3,16 L16,22 29,16 M3,22 L16,28 29,22");
+    public static readonly Geometry Moon = Parse("M24,19 A11,11 0 0 1 12,5 A12,12 0 1 0 24,19Z");
+    public static readonly Geometry Disk = Parse("M4,19 L8,7 H24 L28,19 V25 H4 Z M4,19 H28 M9,22 H10 M14,22 H15");
     public static readonly Geometry Nvme = Parse("M5,11 H27 V21 H5 Z M8,14 H12 V18 H8 Z M14,14 H18 V18 H14 Z M20,14 H24 V18 H20 Z M7,8 H11 V11 H7 Z M21,8 H25 V11 H21 Z");
     public static readonly Geometry Hdd = Parse("M16,5 A11,11 0 1 1 15.9,5 Z M16,12 A4,4 0 1 1 15.9,12 Z M16,16 H24");
     public static readonly Geometry Usb = Parse("M12,4 H20 V10 H22 V20 C22,23 20,26 16,26 C12,26 10,23 10,20 V10 H12 Z M14,6 H18 V9 H14 Z");
@@ -28,7 +30,7 @@ static class Icons
     public static readonly Geometry File = Parse("M8,4 H19 L24,9 V28 H8 Z M19,4 V9 H24");
     public static readonly Geometry Check = Parse("M7,16 L13,22 L25,9");
     public static readonly Geometry Warning = Parse("M16,5 L28,26 H4 Z M16,13 V19 M16,22 V24");
-    public static readonly Geometry Refresh = Parse("M24,16 A8,8 0 1 1 16,8 M24,8 V16 H16");
+    public static readonly Geometry Refresh = Parse("M27,14 A11,11 0 1 0 25,23 M27,6 V14 H19");
     public static readonly Geometry Clone = Parse("M8,8 H20 V20 H8 Z M12,12 H24 V24 H12 Z");
     public static readonly Geometry Mail = Parse("M4,8 H28 V24 H4 Z M4,8 L16,17.5 L28,8 L28,11 L16,20.5 L4,11 Z");
     public static readonly Geometry Phone = Parse("M9.2,4.8 C10.4,4.2 12.2,4.8 12.8,6.1 L14.4,9.4 C14.9,10.4 14.6,11.6 13.7,12.3 L12.4,13.3 C13.6,16.1 15.9,18.4 18.7,19.6 L19.7,18.3 C20.4,17.4 21.6,17.1 22.6,17.6 L25.9,19.2 C27.2,19.8 27.8,21.6 27.2,22.8 L26.1,25.1 C25.5,26.3 24.1,27 22.8,26.7 C14.6,24.8 7.2,17.4 5.3,9.2 C5,7.9 5.7,6.5 6.9,5.9 Z");
