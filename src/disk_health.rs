@@ -177,7 +177,7 @@ fn windows_query(open_path: &str) -> io::Result<Health> {
         None
     };
 
-    let mut query = [0u8; 12];
+    let query = [0u8; 12];
     // STORAGE_DEVICE_PROPERTY = 0, PropertyStandardQuery = 0
     let mut desc = [0u8; 1024];
     let query_ok = unsafe {
