@@ -196,7 +196,7 @@ public partial class Studio
             DockPanel.SetDock(count,Dock.Right);
             line.Children.Add(count);
             line.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, FontSize = 13 });
-            var button = new Button { Tag = name, Content = line, Style = (Style)FindResource("Nav"), Padding = new Thickness(5,10), Margin = new Thickness(0,1,0,1) };
+            var button = new Button { Tag = name, Content = line, Style = (Style)FindResource("Nav"), Padding = new Thickness(5,10,5,10), Margin = new Thickness(0,1,0,1) };
             System.Windows.Automation.AutomationProperties.SetName(button, name);
             button.Click += (_, _) => { category = name; ApplyFilters(); };
             CategoryBar.Children.Add(button);

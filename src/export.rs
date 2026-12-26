@@ -378,6 +378,51 @@ pub(crate) mod win {
         writeln!(out, "exported-candidate\t{path}\t{}\tdisk={dst_id}",length)
     }
 
+    // The runner has virtual storage only. Test the real file writers with
+    // generated data in a private directory, without adding a runtime bypass.
+    #[cfg(test)]
+    mod exfat_fixture {
+        include!("../tests/support/exfat.rs");
+    }
+
+    #[test]
+    fn recover_deleted_exfat_and_fragmented_jpeg_to_disk() -> io::Result<()> {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("rainy-byte-test-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("sample.img");
+        let original: Vec<u8> = (0..3289).map(|n| (n * 37) as u8).collect();
+        let mut image = exfat_fixture::deleted_album(&original);
+        image[36*512..36*512+12].copy_from_slice(&super::JPEG[..12]);
+        image[34*512..34*512+16].copy_from_slice(&super::JPEG[12..]);
+        fs::write(&path, &image)?;
+        let size = image.len() as u64;
+        {
+            let src = BlockSource::open(&path, false)?;
+            let mut file = crate::fs_recover::exfat(src, 0, size, 4)?;
+            assert!(file.complete);
+            assert_eq!(file.name, "shot.JPG");
+            let dest = dir.join(&file.name);
+            let out = dest.to_str().unwrap();
+            publish_stream(out, &mut file.payload, file.size)?;
+            assert_eq!(publish_stream(out, &mut file.payload, file.size).unwrap_err().kind(),
+                       io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(dest)?, original);
+        }
+        {
+            let src = BlockSource::open(&path, false)?;
+            let mut chain = crate::fragments::Chain::new(src, size, "18432:12,17408:16")?;
+            let count = candidate(&mut chain, "JPEG", 0)?;
+            assert_eq!(count, chain.len);
+            let dest = dir.join("split.jpg");
+            publish(dest.to_str().unwrap(), &mut chain, 0, count, "JPEG")?;
+            assert_eq!(fs::read(dest)?, super::JPEG);
+        }
+        assert_eq!(fs::read(&path)?, image);
+        assert_eq!(fs::read_dir(&dir)?.count(), 3);
+        fs::remove_dir_all(dir)
+    }
+
     #[test]
     fn same_drive_refused_before_publish() {
         let exe = std::env::current_exe().unwrap();

@@ -312,7 +312,7 @@ fn smart_carve(mut file: BlockSource, image_size: u64, origin: u64, volume_len: 
     let mut hits = Vec::new();
     let collected = super::collect_hits(&file, origin, volume_len)?;
     for (offset, kind) in collected {
-        if matches!(rainy_recover::carve::canonical(&kind), "PNG"|"JPEG"|"ZIP"|"PDF"|"MP4"|"MOV"|"CR2"|"CR3"|"NEF"|"ARW"|"DNG"|"RAF"|"MKV"|"WEBM") {
+        if matches!(rainy_recover::carve::canonical(&kind), "PNG"|"JPEG"|"ZIP"|"DOCX"|"XLSX"|"PPTX"|"PDF"|"MP4"|"MOV") {
             hits.push((offset, kind));
         }
     }

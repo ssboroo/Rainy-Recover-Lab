@@ -322,3 +322,40 @@ fn cli_verify_smart_carve_and_repair() {
     assert_eq!(std::fs::read(&broken).unwrap(), jpg);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// Synthetic 8 TB address space with just eight clusters backed by memory.
+// Any seek into the rest of the medium fails. The second part precedes the first.
+#[test]
+fn fragmented_png_in_the_last_clusters_of_8tb() {
+    use std::io::{self, Read, Seek, SeekFrom};
+    struct Tail {
+        base: u64,
+        data: Cursor<Vec<u8>>,
+    }
+    impl Read for Tail {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.data.read(buf)
+        }
+    }
+    impl Seek for Tail {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            let relative = match pos {
+                SeekFrom::Start(n) => SeekFrom::Start(n.checked_sub(self.base)
+                    .ok_or_else(|| io::Error::other("read outside tail"))?),
+                other => other,
+            };
+            self.data.seek(relative).map(|n| n + self.base)
+        }
+    }
+    const SIZE: u64 = 8_000_000_000_000;
+    for unit in [512usize, 4096] {
+        let file = png_with(unit + 123);
+        let (data, start) = split_image(&file, unit);
+        let base = SIZE - data.len() as u64;
+        let mut disk = Tail { base, data: Cursor::new(data) };
+        let got = reassemble::reassemble(&mut disk, SIZE, "PNG", base + start, unit as u64).unwrap();
+        assert_eq!(got.fragments.len(), 2);
+        assert_eq!(got.fragments[1].offset, base + unit as u64);
+        assert_eq!(reassemble::assemble_bytes(&mut disk, &got.fragments).unwrap(), file);
+    }
+}

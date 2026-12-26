@@ -212,50 +212,6 @@ fn complete(kind: &str, data: &[u8]) -> bool {
         .is_some_and(|n| n > 0 && n <= data.len() as u64)
 }
 
-fn png_progress(data: &[u8]) -> u32 {
-    if data.len() < 8 || !data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return 0;
-    }
-    let mut i = 8usize;
-    let mut chunks = 0u32;
-    while i + 12 <= data.len() {
-        let len = u32::from_be_bytes(data[i..i + 4].try_into().unwrap()) as usize;
-        if i + 12 + len > data.len() {
-            break;
-        }
-        let kind = &data[i + 4..i + 8];
-        let mut c = crc32(!0, kind);
-        c = crc32(c, &data[i + 8..i + 8 + len]);
-        let stored = u32::from_be_bytes(data[i + 8 + len..i + 12 + len].try_into().unwrap());
-        if !c != stored {
-            break;
-        }
-        chunks += 1;
-        i += 12 + len;
-        if kind == b"IEND" {
-            break;
-        }
-    }
-    chunks
-}
-
-fn score(kind: &str, data: &[u8]) -> Option<u32> {
-    if complete(kind, data) {
-        let n = carve::extent_bytes(kind, data).ok()?;
-        return Some(1_000_000 + n as u32);
-    }
-    if carve::prefix_plausible(kind, data) {
-        let extra = if carve::canonical(kind) == "PNG" {
-            png_progress(data) * 10_000
-        } else {
-            0
-        };
-        Some(1000 + extra + data.len() as u32)
-    } else {
-        None
-    }
-}
-
 fn overlaps(parts: &[Fragment], offset: u64, length: u64) -> bool {
     parts
         .iter()
@@ -340,6 +296,25 @@ pub fn reassemble(
     Err(bad("no structurally valid continuation cluster"))
 }
 
+fn nearby_clusters(cursor: u64, cluster: u64, size: u64) -> Vec<(u64, u64)> {
+    let mut candidates = Vec::with_capacity(MAX_CANDIDATES);
+    let mut right = (cursor < size).then_some(cursor);
+    let mut left = cursor.checked_sub(1).map(|n| n - n % cluster);
+    while candidates.len() < MAX_CANDIDATES && (right.is_some() || left.is_some()) {
+        // Prefer sequential reads, then walk out in both directions.
+        if let Some(offset) = right {
+            candidates.push((offset, cluster.min(size - offset)));
+            right = offset.checked_add(cluster).filter(|&next| next < size);
+        }
+        if let Some(offset) = left {
+            if candidates.len() == MAX_CANDIDATES { break; }
+            candidates.push((offset, cluster.min(size - offset)));
+            left = offset.checked_sub(cluster);
+        }
+    }
+    candidates
+}
+
 fn dfs(
     r: &mut (impl Read + Seek),
     image_size: u64,
@@ -359,40 +334,36 @@ fn dfs(
         .last()
         .map(|p| p.offset + p.length)
         .unwrap_or(0);
-    let mut candidates = Vec::new();
-    if cursor < image_size {
-        candidates.push((cursor, cluster.min(image_size - cursor)));
-    }
-    let mut cand = 0u64;
-    while cand + cluster <= image_size && candidates.len() < MAX_CANDIDATES {
-        if cand != cursor {
-            candidates.push((cand, cluster));
-        }
-        cand += cluster;
-    }
-    candidates.sort_by_key(|(off, _)| off.abs_diff(cursor));
+    // Look near the end of this fragment. Sampling the start of the disk
+    // misses even close neighbours once a file lies beyond the first few MiB.
+    let candidates = nearby_clusters(cursor, cluster, image_size);
     let mut pending = Vec::new();
     for (off, take) in candidates {
+        if *visits >= MAX_CANDIDATES * 4 { break; }
         if take == 0 || overlaps(fragments, off, take) || assembled.len() as u64 + take > MAX_BYTES {
             continue;
         }
         *visits += 1;
         let piece = read_at(r, off, take)?;
-        let mut trial = assembled.clone();
-        trial.extend_from_slice(&piece);
-        if complete(kind, &trial) {
-            assembled.extend_from_slice(&piece);
+        let previous = assembled.len();
+        assembled.extend_from_slice(&piece);
+        if complete(kind, assembled) {
             fragments.push(Fragment {
                 offset: off,
                 length: take,
             });
             return Ok(true);
         }
-        if score(kind, &trial).is_some() {
-            pending.push((off, take, piece));
+        let plausible = carve::prefix_plausible(kind, assembled);
+        assembled.truncate(previous);
+        if plausible {
+            // Avoid retaining up to 8192 full clusters at each recursion level.
+            pending.push((off, take));
         }
     }
-    for (off, take, piece) in pending {
+    for (off, take) in pending {
+        if *visits >= MAX_CANDIDATES * 4 { break; }
+        let piece = read_at(r, off, take)?;
         let old = assembled.len();
         assembled.extend_from_slice(&piece);
         fragments.push(Fragment {
@@ -420,6 +391,21 @@ pub fn assemble_bytes(r: &mut (impl Read + Seek), parts: &[Fragment]) -> io::Res
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn bounded_neighbours_near_8tb_and_eof() {
+        let limit = 8_000_000_000_000u64;
+        for unit in [512, 4096] {
+            let origin = limit - 16 * unit;
+            let offsets = nearby_clusters(origin, unit, limit);
+            assert_eq!(offsets.len(), MAX_CANDIDATES);
+            assert_eq!(&offsets[..3], &[(origin, unit), (origin - unit, unit), (origin + unit, unit)]);
+            assert!(offsets.iter().all(|&(off, n)| n > 0 && off + n <= limit));
+            let tail = nearby_clusters(limit + 17, unit, limit + 17);
+            assert_eq!(tail[0], (limit, 17));
+            assert_eq!(nearby_clusters(0, unit, 8), vec![(0, 8)]);
+        }
+    }
 
     fn png_fixture() -> Vec<u8> {
         fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
