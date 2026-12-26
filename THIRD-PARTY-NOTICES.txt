@@ -13,9 +13,10 @@ AGPL, or other copyleft components.
    .NET 8 WPF / Windows Desktop runtime, which is licensed under the MIT
    License.
 
-   A self-contained Windows x64 publish includes Microsoft runtime files such
-   as coreclr.dll, hostfxr, PresentationFramework, and related assemblies.
-   Those files remain under the MIT License:
+   A self-contained Windows x64 single-file publish embeds Microsoft runtime
+   files such as coreclr, hostfxr, PresentationFramework, and related
+   assemblies inside RainyRecoverLab-Portable.exe. Those files remain under
+   the MIT License:
 
    MIT License
 

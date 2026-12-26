@@ -12,11 +12,11 @@ Offline portable data recovery and SSD/NAND research platform.
 
 ## Windows desktop
 
-Download the **RainyRecoverLab-win-x64-portable** artifact (`RainyRecoverLab-win-x64-portable.zip` and `SHA256SUMS.txt`) from a successful Windows Actions run. Extract the whole folder to a USB drive or a working disk that is not the disk being recovered. Launch **RainyRecoverLab.exe**. Image-file mode works as an ordinary user. If physical-disk access is denied, use **Administrator эрхээр дахин нээх**. The self-contained WPF client invokes the adjacent Rust executable directly. The app keeps session state in memory and does not write settings to the registry, AppData, or the source disk.
+Download the **RainyRecoverLab-win-x64-portable** artifact (`RainyRecoverLab-Portable.exe`, optional `RainyRecoverLab-win-x64-portable.zip`, and `SHA256SUMS.txt`) from a successful Windows Actions run. Copy the single **RainyRecoverLab-Portable.exe** file to a USB drive or a working disk that is not the disk being recovered. Double-click it and accept the Administrator prompt. The self-contained WPF client extracts the embedded Rust engine to a private temp folder, checks its SHA-256, and deletes that folder on exit. The app keeps session state in memory and does not write settings to the registry, AppData, or the source disk.
 
-1. **Эх үүсвэр** lists physical disks from `rainy-recover --list-disks` and can open an `.img` / `.raw` / `.dd` file. Choose a partition and 512 or 4096 byte sectors when needed.
-2. **Гүн хайлт** runs a resilient scan, shows a read map, and lists up to 4096 validated candidates. Choose files, pick a destination on a different physical disk, confirm, then recover.
-3. **NTFS / exFAT**, **FAT32**, and **Хэрэгслүүд** run the matching CLI registry, journal, repair, and imaging commands.
+1. **Диск сонгох** lists Windows logical drives first (`C:`, `D:`, USB), then physical disks and `.img` / `.dd` files. Each card has **Хайлт эхлүүлэх**.
+2. Quick search auto-detects NTFS, exFAT, FAT32, and ext4. Physical disks and images run `--partitions` first so GPT/MBR offset 0 is never scanned as a filesystem. **Гүн хайлт** is available on the results toolbar.
+3. Results stream live. Recover selected files to a folder on a different physical disk.
 4. **Зогсоох** ends the worker. Interrupted copies may leave `.partial` files. The session log is transient.
 
 Light and dark themes apply to the current session. JPEG/PNG previews use a bounded child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit.

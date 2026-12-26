@@ -5,16 +5,19 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>RainyRecoverLab</AssemblyName>
+    <AssemblyName>RainyRecoverLab-Portable</AssemblyName>
     <Product>Rainy Recover Lab</Product>
     <Company>Rainy Studio</Company>
     <Copyright>Copyright (c) 2026 Rainy Studio. All rights reserved.</Copyright>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <DebugType>embedded</DebugType>
-    <PublishSingleFile>false</PublishSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>None</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <SelfContained>true</SelfContained>
   </PropertyGroup>
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>
@@ -22,7 +25,13 @@
   <ItemGroup>
     <AssemblyMetadata Include="EngineSha256" Value="$(EngineSha256)" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('EmbeddedEngine\rainy-recover.exe')">
+    <EmbeddedResource Include="EmbeddedEngine\rainy-recover.exe" LogicalName="rainy-recover.exe" />
+  </ItemGroup>
   <Target Name="RequireEngineHash" BeforeTargets="Publish" Condition="'$(EngineSha256)' == ''">
     <Error Text="Set EngineSha256 to the release engine SHA-256 before publishing." />
+  </Target>
+  <Target Name="RequireEmbeddedEngine" BeforeTargets="Publish" Condition="!Exists('EmbeddedEngine\rainy-recover.exe')">
+    <Error Text="Copy rainy-recover.exe to desktop/EmbeddedEngine before publishing the single-file portable app." />
   </Target>
 </Project>

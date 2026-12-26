@@ -11,19 +11,22 @@ public sealed class Hit : INotifyPropertyChanged
     public long Entry { get; init; } = -1;
     public long Offset { get; init; } = -1;
     public long Record { get; init; } = -1;
+    public int Partition { get; init; } = -1;
+    public bool Deleted { get; init; }
     public string Size { get; set; } = "—";
     public long SizeBytes { get; set; }
     public string State { get; set; } = "Илэрсэн";
     public string FsKind { get; init; } = "";
     public bool CanSave => Offset >= 0;
     public bool CanRecover => Record >= 0 || Entry >= 0;
-    public string OffsetText => Offset >= 0 ? Offset.ToString("N0") : (Record >= 0 ? Record.ToString() : "—");
+    public bool CanSelect => CanSave || CanRecover;
+    public string OffsetText => Offset >= 0 ? $"0x{Offset:X8}" : (Record >= 0 ? Record.ToString() : "—");
     public Geometry Icon => Icons.ForKind(Kind);
     bool chosen;
     public bool Chosen
     {
         get => chosen;
-        set { if (chosen == value || !(CanSave || CanRecover)) return; chosen = value; Notify(); }
+        set { if (chosen == value || !CanSelect) return; chosen = value; Notify(); }
     }
     public event PropertyChangedEventHandler? PropertyChanged;
     public void Notify() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
@@ -78,6 +81,34 @@ public sealed class VolumeInfo
     public string DiskLabel => DiskNumber is int n ? n.ToString() : "—";
 }
 
+public sealed class LogicalDrive
+{
+    public required string Letter { get; init; }
+    public required string Root { get; init; }
+    public required string DevicePath { get; init; }
+    public required string Label { get; init; }
+    public required string FileSystem { get; init; }
+    public required string DriveType { get; init; }
+    public required long TotalBytes { get; init; }
+    public required long FreeBytes { get; init; }
+    public required bool Ready { get; init; }
+    public int? DiskNumber { get; init; }
+    public string MediaKind { get; init; } = "DISK";
+    public Geometry Icon => Icons.ForMedia(MediaKind);
+    public string Title
+    {
+        get
+        {
+            var tag = DriveType == "USB" || DriveType == "Removable" ? "USB" : Label;
+            return string.IsNullOrWhiteSpace(tag) ? Letter : $"{Letter} — {tag}";
+        }
+    }
+    public string FsBadge => string.IsNullOrWhiteSpace(FileSystem) ? "Тодорхойгүй" : FileSystem;
+    public long UsedBytes => Math.Max(0, TotalBytes - FreeBytes);
+    public double UsedPercent => TotalBytes <= 0 ? 0 : Math.Clamp(100.0 * UsedBytes / TotalBytes, 0, 100);
+    public string CapacityText => TotalBytes <= 0 ? "Хэмжээ тодорхойгүй" : $"{Studio.FormatBytes(UsedBytes)} / {Studio.FormatBytes(TotalBytes)}";
+}
+
 public sealed class LogEntry
 {
     public required string Event { get; init; }
@@ -104,5 +135,7 @@ public sealed class SourceState
     public required long SizeBytes { get; init; }
     public required int SectorBytes { get; set; }
     public required string MediaKind { get; init; }
-    public Geometry Icon => Physical ? Icons.ForMedia(MediaKind) : Icons.ImageFile;
+    public bool LogicalVolume { get; init; }
+    public string FileSystem { get; init; } = "";
+    public Geometry Icon => LogicalVolume ? Icons.ForMedia(MediaKind) : Physical ? Icons.ForMedia(MediaKind) : Icons.ImageFile;
 }

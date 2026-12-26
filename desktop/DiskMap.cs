@@ -47,6 +47,8 @@ static class DiskMap
         var lower = trimmed.ToLowerInvariant();
         if (lower.StartsWith(@"\\.\physicaldrive") && int.TryParse(lower["\\\\.\\physicaldrive".Length..], out var n))
             return n;
+        if (lower.StartsWith(@"\\.\") && trimmed.Length >= 6 && trimmed[5] == ':')
+            return NumberForLetter(trimmed[4..5]);
         if (trimmed.Length >= 2 && trimmed[1] == ':')
             return NumberForLetter(trimmed[..1]);
         try

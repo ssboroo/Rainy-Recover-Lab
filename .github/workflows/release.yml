@@ -16,23 +16,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build and verify portable zip
+      - name: Build and verify portable exe
         shell: pwsh
         run: |
           & ./tools/build_portable_win64.ps1 -Output portable
           if ($LASTEXITCODE -ne 0) { throw 'Portable build failed' }
-          $proc = Start-Process -FilePath ./portable/RainyRecoverLab.exe -ArgumentList '--smoke' -PassThru -RedirectStandardError smoke.log
-          if (!$proc.WaitForExit(90000)) { $proc.Kill(); throw 'Desktop smoke timeout' }
+          $alone = Join-Path $env:TEMP ('rainy-alone-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $alone | Out-Null
+          Copy-Item RainyRecoverLab-Portable.exe (Join-Path $alone 'RainyRecoverLab-Portable.exe')
+          $proc = Start-Process -FilePath (Join-Path $alone 'RainyRecoverLab-Portable.exe') -ArgumentList '--smoke' -WorkingDirectory $alone -PassThru -RedirectStandardError smoke.log
+          if (!$proc.WaitForExit(120000)) { $proc.Kill(); throw 'Desktop smoke timeout' }
           if ($proc.ExitCode -ne 0) { throw 'Desktop smoke failed' }
-          $check = New-Item -ItemType Directory -Path 'integrity-check'
-          Copy-Item portable/* $check -Recurse
-          Set-Content -Path "$check/rainy-recover.exe" -Value 'invalid engine'
-          $bad = Start-Process -FilePath "$check/RainyRecoverLab.exe" -ArgumentList '--smoke' -PassThru
+          $badEngine = Join-Path $alone 'invalid-engine.exe'
+          Set-Content -Path $badEngine -Value 'invalid engine'
+          $bad = Start-Process -FilePath (Join-Path $alone 'RainyRecoverLab-Portable.exe') -ArgumentList @('--smoke','--engine',$badEngine) -WorkingDirectory $alone -PassThru
           if (!$bad.WaitForExit(30000)) { $bad.Kill(); throw 'Integrity timeout' }
           if ($bad.ExitCode -ne 23) { throw 'Integrity check failed' }
-          $expected = (Get-FileHash RainyRecoverLab-win-x64-portable.zip).Hash
-          $listed = (Get-Content SHA256SUMS.txt | Select-Object -First 1)
-          if ($listed -notmatch [regex]::Escape($expected)) { throw "SHA256SUMS.txt mismatch: $listed" }
+          $expectedExe = (Get-FileHash RainyRecoverLab-Portable.exe).Hash
+          $sums = Get-Content -Raw SHA256SUMS.txt
+          if ($sums -inotmatch [regex]::Escape($expectedExe)) { throw "SHA256SUMS.txt mismatch: $sums" }
       - name: Optional Authenticode signing
         shell: pwsh
         env:
@@ -54,6 +56,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            RainyRecoverLab-Portable.exe
             RainyRecoverLab-win-x64-portable.zip
             SHA256SUMS.txt
           fail_on_unmatched_files: true
