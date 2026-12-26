@@ -12,6 +12,12 @@ pub fn recovered(_: File, _: crate::fs_recover::Recovered<File>, _: &str, _: &mu
     Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
 }
 
+#[cfg(not(all(windows, target_pointer_width = "64")))]
+#[allow(dead_code)]
+pub fn repaired_bytes(_: File, _: &str, _: Vec<u8>, _: &str, _: &mut impl Write) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "export requires Windows x64 volume checks"))
+}
+
 const EXPLICIT_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 pub fn candidate(source: &mut (impl io::Read + io::Seek), kind: &str, offset: u64) -> io::Result<u64> {
@@ -49,7 +55,7 @@ fn compare(source: &mut (impl io::Read + io::Seek), offset: u64,
 }
 
 #[cfg(all(windows, target_pointer_width = "64"))]
-pub use win::{run,run_pinned,assembled,recovered,session};
+pub use win::{run,run_pinned,assembled,recovered,repaired_bytes,session};
 
 #[cfg(not(any(test,all(windows,target_pointer_width="64"))))]
 #[derive(Default)]
@@ -224,6 +230,20 @@ pub(crate) mod win {
         file.sync_all()?;
         writeln!(out,"session\t{path}")?;
         out.flush()
+    }
+
+    pub fn repaired_bytes(source:File,kind:&str,bytes:Vec<u8>,drive:&str,out:&mut impl Write)->io::Result<()> {
+        let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
+        let src=volume(&source,false)?;
+        let dst=volume(&root,true)?;
+        if src.eq_ignore_ascii_case(&dst) || disk(&src)?==disk(&dst)? {return Err(denied());}
+        let ext=rainy_recover::carve::extension(kind);
+        let stamp=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|denied())?.as_nanos();
+        let path=format!(r"{dst}\Rainy-repaired-{stamp}.{ext}");
+        let len=bytes.len() as u64;
+        let mut reader=io::Cursor::new(bytes);
+        publish_stream(&path,&mut reader,len)?;
+        writeln!(out,"repaired-candidate\t{path}\t{len}")
     }
 
     pub fn recovered(source:File,mut recovered:crate::fs_recover::Recovered<File>,drive:&str,out:&mut impl Write)->io::Result<()> {

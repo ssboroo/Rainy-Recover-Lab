@@ -46,7 +46,7 @@ public partial class Studio : Window
     const int MaxRows=4096;
     string? operation;
     static string Bytes(long n)=>n>=1048576?$"{n/1048576.0:N2} MiB":$"{n:N0} B";
-    static string[] kinds={"JPEG","PNG","ZIP","WAV","WEBP","AVI"};
+    static string[] kinds={"JPEG","PNG","ZIP","WAV","WEBP","AVI","PDF","SQLITE","GIF87a","GIF89a","BMP","TIFF-LE","TIFF-BE","MP3","FLAC","MP4-ISOM","MP4-MP42","MP4-MP41","MOV","M4A","M4V","DOCX","XLSX","PPTX"};
     static string[] titles={"Нүүр хуудас","Олдсон файлууд","Хэрэгслүүд","Тохиргоо","Тусламж"};
     public Studio()
     {
@@ -161,7 +161,7 @@ public partial class Studio : Window
         pages[index].Visibility=Visibility.Visible;
         for(int i=0;i<nav.Count;i++)Mark(nav[i],i==index);
         Guide.Text=index==4?
-            "1. Дүрс файл нээж хайлтын горим сонгоно.\n\n2. Гүн хайлт JPEG, PNG, ZIP, WAV, WEBP, AVI илрүүлнэ. Бүртгэлийн хайлт файлын нэр, хавтсыг харуулна. Бүртгэлийн дугаарыг файлын байт хаяг гэж ашиглахгүй.\n\n3. Файлуудаа чагталж тусдаа диск сонгоно. Хадгалах хязгаар нэг файлд 4 GiB. Тасарсан файл .partial өргөтгөлтэй үлдэж болно.\n\n4. Хэрэгслүүд цэснээс ажиллагааны бүртгэлийг үзнэ. Физик дискний шууд уншилт, RAID, NAND одоогоор идэвхгүй.":
+            "1. Дүрс файл нээж хайлтын горим сонгоно.\n\n2. Гүн хайлт JPEG, PNG, ZIP, WAV, WEBP, AVI, PDF, MP4, SQLite, Office, GIF, BMP, TIFF, MP3, FLAC илрүүлнэ. Бүртгэлийн хайлт файлын нэр, хавтсыг харуулна. Бүртгэлийн дугаарыг файлын байт хаяг гэж ашиглахгүй.\n\n3. Файлуудаа чагталж тусдаа диск сонгоно. Хадгалах хязгаар нэг файлд 4 GiB. Тасарсан файл .partial өргөтгөлтэй үлдэж болно.\n\n4. Хэрэгслүүд цэснээс ажиллагааны бүртгэлийг үзнэ. Физик дискний шууд уншилт, RAID, NAND одоогоор идэвхгүй.":
             $"Харагдац     {(dark?"Бараан":"Цайвар")}\n\nСекторын хэмжээ     {sector} байт\n\nЭх файл     Зөвхөн унших\n\nЗураг үзэх хязгаар     16 MiB, 24 мегапиксел\n\nСонголтууд зөвхөн энэ удаагийн ажиллагаанд хадгалагдана.";
     }
     async Task RecoverChain(bool save){
@@ -224,7 +224,7 @@ public partial class Studio : Window
         Group(cmd!="--scan-resilient");Update();
     }
     async Task Inspect(bool repair){
-        var dlg=new OpenFileDialog{Filter=repair?"JPEG, PNG|*.jpeg;*.jpg;*.png":"Баримт, зураг, видео|*.pdf;*.png;*.sqlite;*.db;*.mp4;*.mov;*.zip;*.docx;*.xlsx;*.pptx"};
+        var dlg=new OpenFileDialog{Filter=repair?"Засварлах файл|*.jpeg;*.jpg;*.png;*.zip;*.docx;*.xlsx;*.pptx;*.pdf;*.sqlite;*.db;*.mp4;*.mov":"Баримт, зураг, видео|*.pdf;*.png;*.sqlite;*.db;*.mp4;*.mov;*.zip;*.docx;*.xlsx;*.pptx"};
         if(dlg.ShowDialog()!=true)return;
         var kind=Path.GetExtension(dlg.FileName).ToLowerInvariant() switch {
             ".jpg" or ".jpeg"=>"jpeg",".png"=>"png",".pdf"=>"pdf",".sqlite" or ".db"=>"sqlite",
