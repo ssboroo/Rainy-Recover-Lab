@@ -86,19 +86,33 @@ fn mapping(record: &[u8], clusters: u64, g: &ntfs::Geometry) -> Option<(Vec<ntfs
     None
 }
 
-type Dirs = HashMap<u64, (String, u64)>;
-fn parent_path(mut reference: u64, root: Option<u64>, dirs: &Dirs) -> Option<String> {
+struct DirEnt { name: String, parent: u64, seq: u64 }
+type Dirs = HashMap<u64, DirEnt>;
+fn parent_path(mut reference: u64, root: Option<u64>, dirs: &Dirs) -> String {
     let mut parts = Vec::new();
+    let mut orphan = false;
     for _ in 0..=32 {
-        if Some(reference) == root {
+        let rec = reference & 0xffff_ffff_ffff;
+        if rec == 5 || Some(reference) == root {
             parts.reverse();
-            return Some(if parts.is_empty() { "/".to_owned() } else { format!("/{}/", parts.join("/")) });
+            let path = if parts.is_empty() { "/".to_owned() } else { format!("/{}/", parts.join("/")) };
+            return if orphan { format!("orphan/{rec}{path}") } else { path };
         }
-        let (name, next) = dirs.get(&reference)?;
-        parts.push(name.as_str());
-        reference = *next;
+        let Some(dir) = dirs.get(&rec) else {
+            parts.reverse();
+            return if parts.is_empty() {
+                format!("orphan/{rec}/")
+            } else {
+                format!("orphan/{rec}/{}/", parts.join("/"))
+            };
+        };
+        if dir.seq != 0 && (reference >> 48) != 0 && dir.seq != (reference >> 48) {
+            orphan = true;
+        }
+        parts.push(dir.name.as_str());
+        reference = dir.parent;
     }
-    None
+    "orphan/cycle/".to_owned()
 }
 
 fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut Rows<impl Write>) -> io::Result<()> {
@@ -134,10 +148,10 @@ fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut
             if seq != 0 && u16at(&rec,22)&3 == 3 && u64at(&rec,32)==0 { root = Some(reference); }
             continue;
         }
-        if let Some(mut names) = ntfs::directory_names(&rec) {
-            if seq == 0 || names.len()!=1 { continue; }
+        if let Some(mut names) = ntfs::directory_names(&rec).or_else(|| ntfs::deleted_directory_names(&rec)) {
+            if names.is_empty() { continue; }
             let (name,parent) = names.pop().unwrap();
-            if clean(&name) { dirs.insert(reference,(name,parent)); }
+            if clean(&name) { dirs.insert(id, DirEnt { name, parent, seq }); }
         } else if let Some(deleted) = ntfs::deleted_record(&rec) {
             for (name,parent) in deleted.names {
                 if clean(&name) { files.push((id,name,parent)); }
@@ -147,7 +161,7 @@ fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut
     }
     for (id,name,parent) in files {
         let path = parent_path(parent,root,&dirs);
-        rows.emit("NTFS",path.as_deref().unwrap_or("?"),&name,id)?;
+        rows.emit("NTFS",&path,&name,id)?;
     }
     if skipped > 0 { eprintln!("Skipped {skipped} invalid FILE records"); }
     Ok(())
@@ -157,11 +171,11 @@ fn scan_exfat(f: &mut (impl Read + Seek), b: &[u8], g: exfat::Geometry, rows: &m
     let active = (b[106] & 1) as u64;
     if active >= b[110] as u64 { return Err(invalid()); }
     let fat = (u32at(b,80)+active*u32at(b,84))*g.sector;
-    let mut pending = vec![(g.root, String::from("/"), 0, false, None::<u64>)];
+    let mut pending = vec![(g.root, String::from("/"), 0, false, None::<u64>, false)];
     let mut seen = HashSet::new();
     let mut budget = 64u64 << 20;
     let mut path_budget = 8usize << 20;
-    while let Some((mut cluster,path,depth,linear,mut remaining)) = pending.pop() {
+    while let Some((mut cluster,path,depth,linear,mut remaining,unreachable)) = pending.pop() {
         let mut dir = Vec::new();
         loop {
             if !seen.insert(cluster) { return Err(invalid()); }
@@ -200,7 +214,6 @@ fn scan_exfat(f: &mut (impl Read + Seek), b: &[u8], g: exfat::Geometry, rows: &m
             let n = dir[start+1] as usize;
             if !(2..=18).contains(&n) || pos+n*32 > dir.len() { continue; }
             let directory = dir[start+4]&16 != 0;
-            if live != directory { continue; }
             let mut set = dir[start..pos+n*32].to_vec();
             if set.chunks_exact(32).any(|e| (e[0]&128 != 0) != live) { continue; }
             // The deleted-set parser verifies the checksum with all in-use bits restored.
@@ -208,13 +221,14 @@ fn scan_exfat(f: &mut (impl Read + Seek), b: &[u8], g: exfat::Geometry, rows: &m
             let Some(file) = exfat::deleted_files(&set,&g).pop() else { continue; };
             pos += n*32;
             if !clean(&file.name) { continue; }
-            if live {
-                if file.valid_size == 0 || file.valid_size != file.size { return Err(invalid()); }
+            if directory {
+                if live && (file.valid_size == 0 || file.valid_size != file.size) { return Err(invalid()); }
+                if file.valid_size == 0 && file.size == 0 { continue; }
                 if pending.len() >= 8192 || depth >= 32 { return Err(limit()); }
                 path_budget = path_budget.checked_sub(path.len()+file.name.len()+1).ok_or_else(limit)?;
-                pending.push((file.first_cluster,format!("{path}{}/",file.name),depth+1,
-                    file.contiguous_hint,Some(file.valid_size)));
-            } else {
+                pending.push((file.first_cluster, format!("{path}{}/", file.name), depth+1,
+                    file.contiguous_hint, Some(file.valid_size.max(file.size)), unreachable || !live));
+            } else if !live || unreachable {
                 rows.emit("exFAT",&path,&file.name,file.first_cluster)?;
             }
         }
@@ -306,7 +320,7 @@ mod tests {
         record(&mut img[12*512..],0,"note.TXT",6);
         assert!(scan(&img,Some("txt")).unwrap().contains("NTFS\tTXT\t/Docs/\tnote.TXT\t7"));
         img[11*512+16]=2;
-        assert!(scan(&img,None).unwrap().contains("\t?\tnote.TXT"));
+        assert!(scan(&img,None).unwrap().contains("note.TXT"));
         img[12*512+510]=0;
         assert_eq!(scan(&img,None).unwrap().lines().count(),1);
         img[2*512+56+66]=100;

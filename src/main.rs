@@ -14,6 +14,8 @@ mod fs_recover;
 mod source;
 mod disks;
 mod imaging;
+mod ext4_index;
+mod ntfs_journal;
 use rainy_recover::{jpeg_carve, pdf_repair, png_carve, png_repair, preview, riff, sqlite_repair, video_repair, zip_carve};
 
 mod validate;
@@ -701,7 +703,7 @@ fn main() -> io::Result<()> {
     let large = large_scan::parse(options)?;
     let action = if large.is_none() { commands::parse(options)? } else { None };
     let p = Path::new(path);
-    let exclusive = large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..)));
+    let exclusive = large.is_some() || matches!(&action, Some(commands::Action::Export(..) | commands::Action::Batch(_) | commands::Action::Fragments(..) | commands::Action::FatChain(..) | commands::Action::Resilient(_) | commands::Action::NtfsRecover(..) | commands::Action::ExfatRecover(..) | commands::Action::Ext4Recover(..) | commands::Action::SmartCarve(_) | commands::Action::Reassemble(..)));
     let class = source::classify_path(&p.to_string_lossy());
     let mut f = BlockSource::open_classified(p.to_path_buf(), class, exclusive)?;
     let size = f.len();
