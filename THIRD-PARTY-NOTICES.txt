@@ -1,0 +1,48 @@
+Rainy Recover Lab — Third-party notices
+Copyright (c) 2026 Rainy Studio. All rights reserved.
+
+This product is commercially redistributable. It does not include GPL, LGPL,
+AGPL, or other copyleft components.
+
+1. rainy-recover (Rust engine)
+   The engine is original Rainy Studio code. Cargo.toml declares zero
+   third-party crates. There is no crates.io dependency tree to ship.
+
+2. RainyRecoverLab (Windows WPF desktop)
+   The desktop client is original Rainy Studio code. It uses the Microsoft
+   .NET 8 WPF / Windows Desktop runtime, which is licensed under the MIT
+   License.
+
+   A self-contained Windows x64 publish includes Microsoft runtime files such
+   as coreclr.dll, hostfxr, PresentationFramework, and related assemblies.
+   Those files remain under the MIT License:
+
+   MIT License
+
+   Copyright (c) .NET Foundation and Contributors
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+   Source and license texts: https://github.com/dotnet/runtime
+   https://github.com/dotnet/wpf
+
+3. Optional offline identification tooling
+   Repository scripts under tools/ can fetch Siegfried for a separate smoke
+   workflow. Those optional files are not part of the portable Windows x64
+   Rainy Recover Lab package.

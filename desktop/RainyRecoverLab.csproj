@@ -6,7 +6,18 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>RainyRecoverLab</AssemblyName>
-    <Product>RAINY RECOVER LAB</Product>
+    <Product>Rainy Recover Lab</Product>
+    <Company>Rainy Studio</Company>
+    <Copyright>Copyright (c) 2026 Rainy Studio. All rights reserved.</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>embedded</DebugType>
+    <PublishSingleFile>false</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="EngineSha256" Value="$(EngineSha256)" />

@@ -1,25 +1,25 @@
-# RAINY RECOVER LAB
+# Rainy Recover Lab
 Offline portable data recovery and SSD/NAND research platform.
 
-**Status:** Experimental Rust engine and Windows x64 desktop preview. Physical sources are opened strictly read-only. Independent hardware lab validation remains pending.
+**Status:** Commercial portable Windows x64 desktop and Rust engine. Physical sources are opened strictly read-only. Independent hardware lab validation remains pending.
 
-- Windows x64 portable ZIP; no installer.
+- Windows x64 portable folder; no installer, no machine-wide .NET runtime.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
 - Separate experimental SSD/NAND laboratory and future Linux live USB.
 - Physically erased NAND recovery is not a supported capability.
 
-[Engineering master plan](docs/MASTER_PLAN.md) | [Safety policy](docs/SAFETY_POLICY.md) | [Acceptance tests](docs/ACCEPTANCE_TESTS.md)
+[Engineering master plan](docs/MASTER_PLAN.md) | [Safety policy](docs/SAFETY_POLICY.md) | [Acceptance tests](docs/ACCEPTANCE_TESTS.md) | [License](LICENSE)
 
-## Windows desktop preview
+## Windows desktop
 
-Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Windows Actions run. Extract both executables together to a separate working disk. Launch **RainyRecoverLab.exe** as an ordinary user. The self-contained WPF client invokes the adjacent Rust executable directly. Do not run either binary from the disk being recovered. Framework extraction can use the Windows temporary directory. This unsigned preview is not a validated forensic release.
+Download the **Rainy-Recover-Lab-Windows-x64** artifact from a successful Windows Actions run. Extract the whole folder to a USB drive or a working disk that is not the disk being recovered. Launch **RainyRecoverLab.exe**. Image-file mode works as an ordinary user. If physical-disk access is denied, use **Administrator эрхээр дахин нээх**. The self-contained WPF client invokes the adjacent Rust executable directly. The app keeps session state in memory and does not write settings to the registry, AppData, or the source disk.
 
-1. Use **Диск шалгах** to query a Windows physical disk number (metadata only). Permission or unsupported device errors appear in the log. The application never changes disk attributes.
-2. Use **Дүрс нээх** to select an existing regular image. Choose its logical sector size, then **Гүн хайлт**. Keep the source unchanged. The client holds a read-only handle while selected.
-3. Review up to 4096 validated candidates, including JPEG, PNG, ZIP, WAV, WebP, AVI, PDF, MP4/MOV, SQLite, Office packages, GIF, BMP, TIFF, MP3 and FLAC. Matches are tentative. Choose several checkboxes, select a separate physical destination drive and click **Сэргээх**. Confirm the count and drive. The engine rechecks each candidate and uses generated offset names. No arbitrary paths are accepted.
-4. **Зогсоох** ends the worker. Already published candidates remain. Interrupted copies may leave .partial files. The GUI log is transient. Use the command line for complete maps and checkpointed scans.
+1. **Эх үүсвэр** lists physical disks from `rainy-recover --list-disks` and can open an `.img` / `.raw` / `.dd` file. Choose a partition and 512 or 4096 byte sectors when needed.
+2. **Гүн хайлт** runs a resilient scan, shows a read map, and lists up to 4096 validated candidates. Choose files, pick a destination on a different physical disk, confirm, then recover.
+3. **NTFS / exFAT**, **FAT32**, and **Хэрэгслүүд** run the matching CLI registry, journal, repair, and imaging commands.
+4. **Зогсоох** ends the worker. Interrupted copies may leave `.partial` files. The session log is transient.
 
-The light/dark controls apply to the current session. In the results view, choose **Төрөл** or **Хавтас**, then narrow rows with the search field. Files discovered by signature have unknown paths. The NTFS/exFAT and FAT32 buttons perform separate directory scans, showing metadata only. They require a volume-relative image. Each scan replaces the current selection. Checked rows persist across filters. The confirmation count includes hidden selections.
+Light and dark themes apply to the current session. JPEG/PNG previews use a bounded child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit.
 
 JPEG/PNG previews use a separate, non-elevated child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit. This is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, RAID reconstruction or NAND access is included.
 
@@ -50,7 +50,7 @@ Use authorized media only. `IMAGE` may be a regular `.img`/`.raw`/`.dd` file or 
 
 FAT32 input must start at the boot sector or a selected partition window. Long names are recovered from LFN entries when the checksum or deleted sequence still matches. The deleted first short-name byte is displayed as ? when no long name survives. Offsets point to directory entries, not file data. Neither extensions nor clusters guarantee surviving content. Deleted folders are followed from surviving first clusters; orphan directory clusters are labeled `orphan/<cluster>/`. Output may be partial on nonzero exit (invalid chain, read failure or limits of 32 levels, 8192 directories, 65536 clusters, 64 MiB directory data or 100000 results). Never use displayed names as output paths.
 
-License selection pending.
+This repository is commercial proprietary software. See [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
 ## NTFS and exFAT deleted-file index
 
@@ -86,13 +86,7 @@ Use --verify on individual validated offsets before export. Image capacity and i
 ### Windows x64 candidate build (PowerShell, repository root)
 
 ```powershell
-cargo build --release
-if ($LASTEXITCODE) { throw "Engine build failed" }
-$hash = (Get-FileHash target/release/rainy-recover.exe).Hash
-dotnet publish desktop/RainyRecoverLab.csproj "-p:EngineSha256=$hash" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o portable
-if ($LASTEXITCODE) { throw "Desktop build failed" }
-Copy-Item target/release/rainy-recover.exe,desktop/START-MN.txt portable/
-python tools/binary_acceptance.py portable/rainy-recover.exe
+pwsh tools/build_portable_win64.ps1
 ```
 
 Release GUI builds require the matching CLI. The embedded digest checks pairing, not publisher identity. CI exercises a mismatched engine, the GUI and synthetic images, then packages test evidence and checksums. Compare checksums against the trusted CI log. This unsigned candidate does not certify physical media acquisition or recovery on real hardware.
