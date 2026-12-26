@@ -9,7 +9,7 @@ static class EngineHost
     public static string ExePath { get; private set; } = "";
     static string? extractDir;
 
-    public static int Prepare(string[] args, bool smoke, out string error)
+    public static int Prepare(string[] args, out string error)
     {
         error = "";
         try
@@ -72,7 +72,6 @@ static class EngineHost
         catch (Exception e)
         {
             error = e.Message;
-            _ = smoke;
             return 1;
         }
     }

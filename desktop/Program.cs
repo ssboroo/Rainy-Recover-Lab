@@ -45,7 +45,7 @@ static class Program
         bool smoke = EngineHost.HasSmoke(args);
         try
         {
-            int prep = EngineHost.Prepare(args, smoke, out var error);
+            int prep = EngineHost.Prepare(args, out var error);
             if (prep != 0)
             {
                 if (!smoke) MessageBox.Show(error, "Rainy Recover Lab");

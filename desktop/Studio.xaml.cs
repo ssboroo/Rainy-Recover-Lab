@@ -36,8 +36,7 @@ public partial class Studio : Window
     string category = "Бүгд";
     string lastExportFolder = "";
     string lastError = "";
-    bool capped, progressKnown;
-    long readBytes, sourceSize;
+    bool capped;
     const int MaxRows = 25000;
     string? operation;
     string destLetter = "";
@@ -566,7 +565,6 @@ public partial class Studio : Window
         guard?.Dispose();
         guard = next;
         source = state;
-        sourceSize = state.SizeBytes;
         ClearResults();
         SourceBar.Visibility = Visibility.Visible;
         SourceName.Text = state.DisplayName;
@@ -715,11 +713,11 @@ public partial class Studio : Window
     {
         var hint = fs.ToUpperInvariant();
         if (hint.Contains("FAT32") || hint == "FAT")
-            await Run(EngineArgs(SourceArgs(["--fat32-deleted"], part >= 0, part)), null, null, true);
+            await Run(EngineArgs(SourceArgs(["--fat32-deleted"], part >= 0, part)));
         else if (hint.Contains("EXT"))
-            await Run(EngineArgs(SourceArgs(["--ext4-deleted"], part >= 0, part)), null, null, true);
+            await Run(EngineArgs(SourceArgs(["--ext4-deleted"], part >= 0, part)));
         else if (hint.Contains("NTFS") || hint.Contains("EXFAT"))
-            await Run(EngineArgs(SourceArgs(["--deleted"], part >= 0, part)), null, null, true);
+            await Run(EngineArgs(SourceArgs(["--deleted"], part >= 0, part)));
         else
         {
             var detected = await DetectFilesystem(part);
@@ -732,13 +730,11 @@ public partial class Studio : Window
         if (guard == null || source == null || job != null) return;
         ShowPage(1);
         DeepHint.Visibility = Visibility.Collapsed;
-        progressKnown = false;
-        readBytes = 0;
         Progress.IsIndeterminate = true;
         if (SmartCarve.IsChecked == true)
-            await Run(EngineArgs(["--smart-carve", sector.ToString(), source.Path]), null, null, true);
+            await Run(EngineArgs(["--smart-carve", sector.ToString(), source.Path]));
         else
-            await Run(EngineArgs(["--scan-resilient", sector.ToString(), source.Path]), null, null, true);
+            await Run(EngineArgs(["--scan-resilient", sector.ToString(), source.Path]));
         Progress.IsIndeterminate = false;
         if (Progress.Value < 1000) Progress.Value = 1000;
         Update();
@@ -1191,11 +1187,11 @@ public partial class Studio : Window
                 bad++;
                 badRegions.Add(new BadRegion { Start = badAt, Length = badLen });
                 break;
-            case "size" when f.Length >= 2 && long.TryParse(f[1], out var sz):
-                sourceSize = sz; progressKnown = true; Progress.IsIndeterminate = false;
+            case "size" when f.Length >= 2 && long.TryParse(f[1], out _):
+                Progress.IsIndeterminate = false;
                 break;
             case "progress" when f.Length >= 3 && long.TryParse(f[1], out var pos) && long.TryParse(f[2], out var total) && total > 0:
-                progressKnown = true; Progress.IsIndeterminate = false; readBytes = pos;
+                Progress.IsIndeterminate = false;
                 Progress.Value = 1000.0 * pos / total;
                 Status.Text = $"Хайж байна   {Progress.Value / 10:F1}%   /   {items.Count} файл   /   Уншаагүй {bad}";
                 Update();
@@ -1251,14 +1247,12 @@ public partial class Studio : Window
             long total = root.TryGetProperty("total_bytes", out var tb) ? tb.GetInt64() : 0;
             int found = root.TryGetProperty("items_found", out var it) ? it.GetInt32() : items.Count;
             double rate = root.TryGetProperty("rate_mb_s", out var rt) && rt.ValueKind == JsonValueKind.Number ? rt.GetDouble() : 0;
-            readBytes = scanned;
-            bool known = total > 0 && root.TryGetProperty("percent", out var pct) && pct.ValueKind == JsonValueKind.Number;
+            JsonElement pct = default;
+            bool known = total > 0 && root.TryGetProperty("percent", out pct) && pct.ValueKind == JsonValueKind.Number;
             if (known)
             {
-                progressKnown = true;
                 Progress.IsIndeterminate = false;
                 Progress.Value = Math.Clamp(pct.GetDouble() * 10.0, 0, 1000);
-                sourceSize = total;
             }
             else Progress.IsIndeterminate = true;
             LiveStats.Text = known
@@ -1297,7 +1291,7 @@ public partial class Studio : Window
         }
     }
 
-    internal async Task<int> Run(string[] args, string? input = null, Hit? check = null, bool keep = false)
+    internal async Task<int> Run(string[] args, string? input = null, Hit? check = null)
     {
         if (job != null) return -1;
         using var cancel = new CancellationTokenSource();
@@ -1365,7 +1359,6 @@ public partial class Studio : Window
         }
         catch (Exception e) { Terminate(p); Append(e.Message); Status.Text = Explain(e.Message); return -1; }
         finally { job = null; Progress.IsIndeterminate = false; Update(); if (closing) _ = Dispatcher.InvokeAsync(Close); }
-        _ = keep;
     }
 
     static string Explain(string raw)
