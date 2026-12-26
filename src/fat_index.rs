@@ -1,5 +1,5 @@
 //! Directory evidence only. Never use these display strings as output paths.
-use rainy_recover::fat32;
+use rainy_recover::fat32::{self, Geometry};
 use std::{collections::HashSet, io::{self, Read, Seek, SeekFrom, Write}};
 
 fn invalid() -> io::Error {
@@ -28,6 +28,125 @@ fn short(raw: &[u8]) -> String {
     name
 }
 
+fn read_fat_link(file: &mut (impl Read + Seek), fat: u64, cluster: u64) -> io::Result<u64> {
+    let mut link = [0; 4];
+    file.seek(SeekFrom::Start(fat + cluster * 4))?;
+    file.read_exact(&mut link)?;
+    Ok(u64::from(u32::from_le_bytes(link) & 0x0fff_ffff))
+}
+
+fn read_directory(
+    file: &mut (impl Read + Seek), g: &Geometry, fat: u64, start: u64, deleted: bool,
+    seen: &mut HashSet<u64>, bytes: &mut usize,
+) -> io::Result<Vec<(u64, [u8; 32])>> {
+    let mut cluster = start;
+    let mut dir = Vec::new();
+    let unit = (g.sector * g.cluster_sectors) as usize;
+    loop {
+        *bytes += unit;
+        if *bytes > 64 * 1024 * 1024 || seen.len() >= 65536 {
+            return Err(io::Error::other("directory read budget exceeded"));
+        }
+        if !seen.insert(cluster) { return Err(invalid()); }
+        let off = g.cluster_offset(cluster).ok_or_else(invalid)?;
+        let mut buf = vec![0u8; unit];
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(&mut buf)?;
+        let mut ended = false;
+        for (i, e) in buf.chunks_exact(32).enumerate() {
+            if e[0] == 0 { ended = true; break; }
+            dir.push((off + i as u64 * 32, e.try_into().unwrap()));
+        }
+        if ended { break; }
+        let next = read_fat_link(file, fat, cluster)?;
+        if next >= 0x0fff_fff8 { break; }
+        if next == 0 {
+            if deleted { break; }
+            break;
+        }
+        if next >= 0x0fff_fff0 {
+            if deleted { break; }
+            return Err(invalid());
+        }
+        cluster = next;
+    }
+    Ok(dir)
+}
+
+fn looks_like_dir(entries: &[(u64, [u8; 32])]) -> bool {
+    if entries.len() < 2 { return false; }
+    let a = &entries[0].1;
+    let b = &entries[1].1;
+    (a[0] == b'.' || a[0] == 0xe5) && a[11] & 0x10 != 0
+        && (b[0] == b'.' || b[0] == 0xe5) && b[1] == b'.' && b[11] & 0x10 != 0
+}
+
+fn display_name(short_raw: &[u8], long: Option<String>) -> String {
+    long.filter(|s| !s.is_empty()).unwrap_or_else(|| short(short_raw))
+}
+
+fn cluster_of(e: &[u8; 32]) -> u64 {
+    let high = u16::from_le_bytes([e[20], e[21]]) as u64;
+    let low = u16::from_le_bytes([e[26], e[27]]) as u64;
+    ((high << 16) | low) & 0x0fff_ffff
+}
+
+struct Scan<'a, W> {
+    g: &'a Geometry,
+    filter: Option<&'a str>,
+    pending: &'a mut Vec<(u64, String, usize, bool)>,
+    dirs: &'a mut usize,
+    count: &'a mut usize,
+    out: &'a mut W,
+}
+
+fn emit_directory<W: Write>(
+    entries: &[(u64, [u8; 32])], parent: &str, depth: usize, unreachable: bool, scan: &mut Scan<W>,
+) -> io::Result<()> {
+    let mut lfn: Vec<[u8; 32]> = Vec::new();
+    for (offset, e) in entries {
+        if e[11] == 0x0f {
+            if lfn.len() < 20 { lfn.push(*e); }
+            continue;
+        }
+        if e[11] & 0xc8 != 0 { lfn.clear(); continue; }
+        let deleted = e[0] == 0xe5;
+        let mut short_raw = [0u8; 11];
+        short_raw.copy_from_slice(&e[..11]);
+        if deleted { short_raw[0] = b'?'; }
+        let refs: Vec<&[u8]> = lfn.iter().map(|x| x.as_slice()).collect();
+        let long = fat32::recover_lfn(&refs, &short_raw, deleted);
+        lfn.clear();
+        let name = display_name(&short_raw, long);
+        if e[11] & 0x10 != 0 && e[0] != b'.' {
+            let child = cluster_of(e);
+            if scan.g.cluster_offset(child).is_none() {
+                if deleted || unreachable { continue; }
+                return Err(invalid());
+            }
+            if *scan.dirs >= 8192 || depth >= 32 {
+                return Err(io::Error::other("directory limit exceeded"));
+            }
+            *scan.dirs += 1;
+            scan.pending.push((child, format!("{parent}{name}/"), depth + 1, deleted || unreachable));
+            continue;
+        }
+        if !(deleted || unreachable) { continue; }
+        let d = if deleted {
+            fat32::deleted_entries(e, scan.g).into_iter().next()
+        } else {
+            fat32::live_entry(e, scan.g)
+        };
+        let Some(d) = d else { continue; };
+        let ext = name.rsplit_once('.').map(|(_, s)| s.to_owned()).unwrap_or_else(|| display(&d.short_name[8..]));
+        if scan.filter.is_some_and(|s| !ext.eq_ignore_ascii_case(s)) { continue; }
+        *scan.count += 1;
+        if *scan.count > 100000 { return Err(io::Error::other("result limit exceeded")); }
+        writeln!(scan.out, "{}\t{}\t{}\t{}\t{}\t{}", ext, parent, name, d.size, offset, d.first_cluster)?;
+    }
+    Ok(())
+}
+
 pub fn list(
     file: &mut (impl Read + Seek), size: u64, filter: Option<&str>, out: &mut impl Write,
 ) -> io::Result<()> {
@@ -39,54 +158,50 @@ pub fn list(
     if active >= boot[16] as u64 { return Err(invalid()); }
     let fat_size = u32::from_le_bytes(boot[36..40].try_into().unwrap()) as u64 * g.sector;
     let fat = g.fat_start + active * fat_size;
-    let mut buf = vec![0; (g.sector * g.cluster_sectors) as usize];
-    let mut pending = vec![(g.root, String::from("/"), 0usize)];
+    let mut pending = vec![(g.root, String::from("/"), 0usize, false)];
     let mut seen = HashSet::new();
     let mut dirs = 1;
     let mut count = 0;
     let mut bytes = 0;
     writeln!(out, "extension\tparent_short_path\tdeleted_short_name\tsize\tentry_offset\tfirst_cluster")?;
-    while let Some((mut cluster, parent, depth)) = pending.pop() {
-        'chain: loop {
-            bytes += buf.len();
-            if bytes > 64 * 1024 * 1024 || seen.len() >= 65536 {
-                return Err(io::Error::other("directory read budget exceeded"));
-            }
-            if !seen.insert(cluster) { return Err(invalid()); }
-            let start = g.cluster_offset(cluster).ok_or_else(invalid)?;
-            file.seek(SeekFrom::Start(start))?;
-            file.read_exact(&mut buf)?;
-            for (i, e) in buf.chunks_exact(32).enumerate() {
-                if e[0] == 0 { break 'chain; }
-                if e[11] & 0xc8 != 0 { continue; } // volume, LFN or reserved
-                if e[0] == 0xe5 {
-                    if let Some(d) = fat32::deleted_entries(e, &g).first() {
-                        let ext = display(&d.short_name[8..]);
-                        if filter.is_some_and(|s| !ext.eq_ignore_ascii_case(s)) { continue; }
-                        count += 1;
-                        if count > 100000 { return Err(io::Error::other("result limit exceeded")); }
-                        writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}", ext, parent,
-                            short(&d.short_name), d.size, start + i as u64 * 32, d.first_cluster)?;
-                    }
-                } else if e[11] & 0x10 != 0 && e[0] != b'.' {
-                    if dirs >= 8192 || depth >= 32 {
-                        return Err(io::Error::other("directory limit exceeded"));
-                    }
-                    let high = u16::from_le_bytes([e[20], e[21]]) as u64;
-                    let low = u16::from_le_bytes([e[26], e[27]]) as u64;
-                    let child = ((high << 16) | low) & 0x0fff_ffff;
-                    let name = short(e);
-                    if name.is_empty() || g.cluster_offset(child).is_none() { return Err(invalid()); }
-                    dirs += 1;
-                    pending.push((child, format!("{parent}{name}/"), depth + 1));
-                }
-            }
-            let mut link = [0; 4];
-            file.seek(SeekFrom::Start(fat + cluster * 4))?;
-            file.read_exact(&mut link)?;
-            cluster = u64::from(u32::from_le_bytes(link) & 0x0fff_ffff);
-            if cluster >= 0x0fff_fff8 { break; }
-            if cluster >= 0x0fff_fff0 { return Err(invalid()); }
+    while let Some((cluster, parent, depth, unreachable)) = pending.pop() {
+        let entries = match read_directory(file, &g, fat, cluster, unreachable, &mut seen, &mut bytes) {
+            Ok(d) => d,
+            Err(_) if unreachable => continue,
+            Err(e) => return Err(e),
+        };
+        let mut scan = Scan { g: &g, filter, pending: &mut pending, dirs: &mut dirs, count: &mut count, out };
+        emit_directory(&entries, &parent, depth, unreachable, &mut scan)?;
+    }
+    let unit = (g.sector * g.cluster_sectors) as usize;
+    for cluster in 2..g.clusters + 2 {
+        if seen.contains(&cluster) { continue; }
+        let Some(off) = g.cluster_offset(cluster) else { continue; };
+        if bytes > 64 * 1024 * 1024 || dirs >= 8192 { break; }
+        let mut buf = vec![0u8; unit];
+        if file.seek(SeekFrom::Start(off)).is_err() || file.read_exact(&mut buf).is_err() { continue; }
+        bytes += buf.len();
+        let mut preview = Vec::new();
+        for (i, e) in buf.chunks_exact(32).enumerate() {
+            if e[0] == 0 { break; }
+            preview.push((off + i as u64 * 32, e.try_into().unwrap()));
+        }
+        if !looks_like_dir(&preview) { continue; }
+        dirs += 1;
+        let entries = match read_directory(file, &g, fat, cluster, true, &mut seen, &mut bytes) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let parent = format!("orphan/{cluster}/");
+        let mut scan = Scan { g: &g, filter, pending: &mut pending, dirs: &mut dirs, count: &mut count, out };
+        emit_directory(&entries, &parent, 1, true, &mut scan)?;
+        while let Some((child, path, depth, _)) = pending.pop() {
+            let nested = match read_directory(file, &g, fat, child, true, &mut seen, &mut bytes) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            let mut scan = Scan { g: &g, filter, pending: &mut pending, dirs: &mut dirs, count: &mut count, out };
+            emit_directory(&nested, &path, depth, true, &mut scan)?;
         }
     }
     out.flush()
