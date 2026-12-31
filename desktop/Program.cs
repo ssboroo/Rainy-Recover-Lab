@@ -10,22 +10,24 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args is ["--thumbnail", string path, string pos, string format])
+        if (args is ["--thumbnail-stream", string length, string format])
         {
             // No shell, codecs chosen explicitly. Only emit a bounded pixel buffer.
             try
             {
-                if (format is not ("JPEG" or "PNG")) return 1;
-                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                file.Position = long.Parse(pos);
-                int n = (int)Math.Min(file.Length - file.Position, 16L << 20);
-                if (n <= 0) return 1;
+                if (!int.TryParse(length, out int n) || n is <= 0 or > 4194304) return 1;
                 byte[] data = new byte[n];
-                file.ReadExactly(data);
+                using (var input = Console.OpenStandardInput()) input.ReadExactly(data);
                 using var stream = new MemoryStream(data, false);
-                BitmapDecoder decoder = format == "JPEG"
-                    ? new JpegBitmapDecoder(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None)
-                    : new PngBitmapDecoder(stream, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None);
+                const BitmapCreateOptions options = BitmapCreateOptions.IgnoreColorProfile;
+                BitmapDecoder decoder = format switch
+                {
+                    "JPEG" => new JpegBitmapDecoder(stream, options, BitmapCacheOption.None),
+                    "PNG" => new PngBitmapDecoder(stream, options, BitmapCacheOption.None),
+                    "GIF" => new GifBitmapDecoder(stream, options, BitmapCacheOption.None),
+                    "BMP" => new BmpBitmapDecoder(stream, options, BitmapCacheOption.None),
+                    _ => throw new InvalidDataException()
+                };
                 var frame = decoder.Frames[0];
                 int w = frame.PixelWidth, h = frame.PixelHeight;
                 if (w <= 0 || h <= 0 || (long)w * h > 24000000 || Math.Max(w, h) > 16000) return 1;

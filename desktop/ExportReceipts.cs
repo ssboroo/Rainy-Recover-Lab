@@ -48,6 +48,20 @@ internal sealed class ExportReceipts
         catch (Exception) { return false; }
     }
 
+    internal static bool MoveToFolder(string file, string folder)
+    {
+        var stem = Path.GetFileNameWithoutExtension(file);
+        var ext = Path.GetExtension(file);
+        for (int i = 0; i < 4096; i++)
+        {
+            var leaf = i == 0 ? Path.GetFileName(file) : $"{stem} ({i}){ext}";
+            // Zero flags prohibit both replacement and cross-volume copy.
+            if (MoveFileEx(file, Path.Combine(folder, leaf), 0)) return true;
+            if (Marshal.GetLastWin32Error() is not (80 or 183)) return false;
+        }
+        return false;
+    }
+
     public int PlaceIn(string folder)
     {
         if (!LocalFolder(folder)) return 0;
@@ -61,9 +75,7 @@ internal sealed class ExportReceipts
         {
             if (!file.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
             if (relative == ".") { placed++; continue; }
-            var dest = Path.Combine(prefix, relative, Path.GetFileName(file));
-            // Neither replace existing files nor copy across volumes.
-            if (MoveFileEx(file, dest, 0)) placed++;
+            if (MoveToFolder(file, Path.Combine(prefix, relative))) placed++;
         }
         return placed;
     }

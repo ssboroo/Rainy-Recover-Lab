@@ -84,6 +84,12 @@ public partial class Studio : Window
             var d = new OpenFileDialog { Filter = "Дискний дүрс|*.img;*.raw;*.dd|Бүх файл|*.*" };
             if (d.ShowDialog() == true) try { SelectImage(d.FileName); await StartFastScan(); } catch (Exception e) { Status.Text = Explain(e.Message); }
         };
+        OpenSample.Visibility = File.Exists(SamplePath) ? Visibility.Visible : Visibility.Collapsed;
+        OpenSample.Click += async (_, _) =>
+        {
+            try { await LoadDeletedSample(); }
+            catch (Exception e) { Status.Text = Explain(e.Message); }
+        };
         DeepScan.Click += async (_, _) => await StartDeepScan();
         Stop.Click += (_, _) => CancelWork();
         FlipTheme.Click += (_, _) => Theme(!dark);
@@ -468,6 +474,25 @@ public partial class Studio : Window
         Mark(Sector4096, sector == 4096);
     }
 
+    static string SamplePath => Path.Combine(AppContext.BaseDirectory, "Rainy-Sample.img");
+
+    async Task LoadDeletedSample()
+    {
+        if (!Idle || !File.Exists(SamplePath)) return;
+        SelectImage(SamplePath);
+        var sample = source;
+        await StartFastScan();
+        if (!Idle || source != sample) return;
+        var photo = items.FirstOrDefault(h => h.FsKind == "FAT32" && h.Kind == "PNG" &&
+            h.Name.EndsWith("AINY.PNG", StringComparison.OrdinalIgnoreCase) && h.CanRecover);
+        if (photo == null) { Status.Text = "Туршилтын дүрсээс зураг олдсонгүй."; return; }
+        Table.SelectedItem = photo;
+        await VerifySelected();
+        if (!Idle || source != sample || !photo.CheckedExtent) return;
+        photo.Chosen = true;
+        Status.Text = "Туршилтын дүрсээс устгасан PNG олдлоо. «Сэргээх» дарж өөр физик диск дээр хадгална уу.";
+    }
+
     async Task StartFastScan()
     {
         if (!Idle || source == null || guard == null) return;
@@ -610,6 +635,7 @@ public partial class Studio : Window
             return;
         }
         destLetter = destination[..2];
+        preview?.Cancel();
         saved = failed = 0;
         receipts = new ExportReceipts();
         using var cancel = new CancellationTokenSource();
@@ -634,8 +660,14 @@ public partial class Studio : Window
             {
                 if (cancel.IsCancellationRequested) break;
                 var args = RecoveryArgs(h, destLetter);
+                int before = receipts.Count;
                 int rc = await Run(args);
-                if (rc == 0) { h.State = "Хадгалсан"; h.Chosen = false; saved++; }
+                if (rc == 0 && receipts.Count == before + 1)
+                {
+                    h.State = "Хадгалсан";
+                    h.Chosen = false;
+                    saved++;
+                }
                 else if (!cancel.IsCancellationRequested) { h.State = "Хадгалаагүй"; h.Notify(); failed++; }
             }
             int placed = 0;
@@ -716,6 +748,7 @@ public partial class Studio : Window
         if (!Idle || guard == null || source == null || h == null || !h.CanSelect) return;
         h.CheckedExtent = false;
         h.Integrity = "";
+        preview?.Cancel();
         string[] args = h.IsFragmented || h.CanRecover
             ? RecoveryArgs(h, "CHECK")
             : ["--verify", Canonical(h.Kind), h.Offset.ToString(), source.Path];
@@ -828,71 +861,66 @@ public partial class Studio : Window
                 _ when !h.CanRecover => "Энэ бүртгэлээс шууд сэргээх боломжгүй. Гүн хайлт хийж үзнэ үү.",
                 _ => "«Файл шалгах» товчоор өгөгдлийг унших боломжтой эсэхийг шалгана уу."
             });
-            return;
+            if (!h.CanRecover || h.Integrity is "allocated" or "partial") return;
         }
-        Detail.Text += $"\n\nБайт хаяг   {h.Offset:N0}   ({h.OffsetText})";
+        else Detail.Text += $"\n\nБайт хаяг   {h.Offset:N0}   ({h.OffsetText})";
         if (h.IsFragmented)
         {
             Detail.Text += $"\n\n{h.FragmentMap.Count(c => c == ',') + 1} хэсэгтэй. Сэргээх үед хэсгүүдийг нэгтгэж, файлын бүтцийг дахин шалгана.";
-            return;
         }
-        if (!h.CanSave) Detail.Text += "\n\nЭнэ төрлийн файлыг байт хаягаар сэргээх боломжгүй.";
+        if (h.HasOffset && !h.CanSave) Detail.Text += "\n\nЭнэ төрлийн файлыг байт хаягаар сэргээх боломжгүй.";
         var token = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         preview = token;
         try
         {
-            long previewLen = h.Kind is "JPEG" or "PNG" or "GIF" or "GIF87a" or "GIF89a" or "BMP" ? Math.Min(Math.Max(h.SizeBytes, 4096), 4L << 20) : 8192;
-            if (source != null && source.SizeBytes > h.Offset) previewLen = Math.Min(previewLen, source.SizeBytes - h.Offset);
-            if (previewLen <= 0) return;
-            await Task.Delay(120, token.Token);
-            var (code, stdout, _) = await Capture(["--preview", guard.Name, "--offset", h.Offset.ToString(), "--length", previewLen.ToString(), "--json"], token.Token);
-            if (token.IsCancellationRequested) return;
-            if (code == 0 && stdout.TrimStart().StartsWith('{'))
+            bool fromRecord = h.CanRecover || h.IsFragmented;
+            await Task.Delay(160, token.Token);
+            if (source == null || Table.SelectedItem != h || recovering) return;
+            string[] args;
+            if (fromRecord)
             {
-                using var doc = JsonDocument.Parse(stdout);
-                var root = doc.RootElement;
-                var status = root.TryGetProperty("status", out var st) ? st.GetString() : "unknown";
-                PreviewStatus.Text = status switch { "intact" => "Дүрсний төгсгөл илэрсэн", "partial" => "Хэсэгчилсэн харагдац", _ => h.State };
-                if (h.Category != "Зураг" && root.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
-                    TextPreview.Text = tx.GetString();
-                if (root.TryGetProperty("hex", out var hex) && hex.ValueKind == JsonValueKind.Array)
-                {
-                    Hex.Text = string.Join("\n", hex.EnumerateArray().Select(row =>
-                    {
-                        var off = row.GetProperty("offset").GetInt64();
-                        var hx = row.GetProperty("hex").GetString();
-                        var ascii = row.GetProperty("ascii").GetString();
-                        return $"{off:X8}  {hx}  {ascii}";
-                    }));
-                }
-                if (h.Kind is ("BMP" or "GIF" or "GIF87a" or "GIF89a") && root.TryGetProperty("image_base64", out var b64) && b64.ValueKind == JsonValueKind.String)
-                {
-                    var bytes = Convert.FromBase64String(b64.GetString() ?? "");
-                    using var ms = new MemoryStream(bytes);
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.DecodePixelWidth = 480;
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = ms;
-                    bmp.EndInit();
-                    bmp.Freeze();
-                    PreviewIcon.Visibility = Visibility.Collapsed;
-                    Photo.Source = bmp;
-                    return;
-                }
+                // Preview the logical payload, not the record or the first fragment.
+                args = RecoveryArgs(h, "PREVIEW");
             }
-            if (string.IsNullOrEmpty(Hex.Text) && source is { Physical: false, LogicalVolume: false })
+            else
             {
-                var data = new byte[64];
-                int n = await RandomAccess.ReadAsync(guard.SafeFileHandle, data, h.Offset, token.Token);
-                if (token.IsCancellationRequested) return;
-                Hex.Text = string.Join("\n", data.Take(n).Chunk(8).Select(a => BitConverter.ToString(a).Replace('-', ' ')));
+                long max = h.Category == "Зураг" ? 4L << 20 : 8192;
+                long n = Math.Min(h.SizeBytes > 0 ? Math.Min(h.SizeBytes, max) : max, source.SizeBytes - h.Offset);
+                if (n <= 0) return;
+                args = ["--preview", source.Path, "--offset", h.Offset.ToString(), "--length", n.ToString(), "--json"];
             }
-            if (h.Kind is not ("JPEG" or "PNG")) return;
-            using var p = new Process { StartInfo = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true } };
-            foreach (var a in new[] { "--thumbnail", guard.Name, h.Offset.ToString(), h.Kind }) p.StartInfo.ArgumentList.Add(a);
+            var (code, stdout, _) = await Capture(args, token.Token);
+            if (token.IsCancellationRequested || Table.SelectedItem != h) return;
+            if (code != 0 || !stdout.TrimStart().StartsWith('{'))
+            {
+                if (fromRecord) Detail.Text += "\nУрьдчилан харах боломжгүй. Файлыг шалгаж үзнэ үү.";
+                return;
+            }
+            using var doc = JsonDocument.Parse(stdout);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("hex", out var hex) && hex.ValueKind == JsonValueKind.Array)
+            {
+                Hex.Text = string.Join("\n", hex.EnumerateArray().Take(32).Select(row =>
+                    $"{row.GetProperty("offset").GetInt64():X8}  {row.GetProperty("hex").GetString()}  {row.GetProperty("ascii").GetString()}"));
+            }
+            if (root.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
+            {
+                var excerpt = tx.GetString() ?? "";
+                TextPreview.Text = excerpt.Length > 1500 ? excerpt[..1500] + "…" : excerpt;
+            }
+            if (!root.TryGetProperty("image_kind", out var type) || type.GetString() is not string format ||
+                format is not ("JPEG" or "PNG" or "GIF" or "BMP") ||
+                !root.TryGetProperty("image_base64", out var b64) || b64.ValueKind != JsonValueKind.String) return;
+            var data = Convert.FromBase64String(b64.GetString()!);
+            if (data.Length is <= 0 or > 4194304) return;
+            using var p = new Process { StartInfo = new ProcessStartInfo(Environment.ProcessPath!) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+            }};
+            foreach (var a in new[] { "--thumbnail-stream", data.Length.ToString(), format }) p.StartInfo.ArgumentList.Add(a);
             p.Start();
             using var callback = token.Token.Register(() => Terminate(p));
+            await p.StandardInput.BaseStream.WriteAsync(data, token.Token);
+            p.StandardInput.Close();
             using var result = new MemoryStream();
             await p.StandardOutput.BaseStream.CopyToAsync(result, token.Token);
             await p.WaitForExitAsync(token.Token);
@@ -926,7 +954,7 @@ public partial class Studio : Window
         bool idle = Idle;
         bool has = guard != null && source != null;
         Stop.Visibility = Progress.Visibility = job == null && sequence == null ? Visibility.Collapsed : Visibility.Visible;
-        Open.IsEnabled = RefreshDisks.IsEnabled = VolumeList.IsEnabled = DiskList.IsEnabled = idle;
+        OpenSample.IsEnabled = Open.IsEnabled = RefreshDisks.IsEnabled = VolumeList.IsEnabled = DiskList.IsEnabled = idle;
         DeepScan.IsEnabled = ImageDisk.IsEnabled = Ext4Scan.IsEnabled = Geometry.IsEnabled = ToolJournal.IsEnabled = idle && has;
         Export.IsEnabled = idle && has && selected > 0;
         Verify.IsEnabled = ToolVerify.IsEnabled = idle && has && Table.SelectedItem is Hit { CanSelect: true };
@@ -1332,6 +1360,14 @@ public partial class Studio : Window
             operation = "--ext4-deleted";
             Receive("12\t21\t1\tfree\textent.txt\textent.txt", null);
             if (!items.Any(h => h.Name == "extent.txt" && h.FsKind == "ext4")) throw new Exception("ext4 UI");
+            if (File.Exists(SamplePath))
+            {
+                await LoadDeletedSample();
+                if (Table.SelectedItem is not Hit { CheckedExtent: true, Chosen: true } ||
+                    Photo.Source is not BitmapSource { PixelWidth: 256, PixelHeight: 256 } || !Export.IsEnabled)
+                    throw new Exception("FAT32 sample preview failed " + Detail.Text + " " + Log.Text);
+                Console.Error.WriteLine("Rainy sample - WPF selected, verified and decoded deleted 256x256 PNG");
+            }
             await CheckDeletedFile(path);
             CheckWorkspace();
             Theme(false);

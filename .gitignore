@@ -1,6 +1,9 @@
 /target
 /desktop/bin
 /desktop/obj
+/tools/DeletedSample/bin
+/tools/DeletedSample/obj
+/tools/__pycache__
 /desktop/EmbeddedEngine
 /portable
 /RainyRecoverLab-win-x64-portable.zip

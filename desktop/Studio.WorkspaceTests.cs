@@ -38,7 +38,7 @@ public partial class Studio
             throw new Exception("exFAT quick scan " + Log.Text);
         Table.SelectedItem = items[0];
         await VerifySelected();
-        if (!items[0].CheckedExtent || items[0].SizeBytes != 5 || !File.ReadAllBytes(path).SequenceEqual(image))
+        if (!items[0].CheckedExtent || items[0].SizeBytes != 5 || TextPreview.Text != "rainy" || !File.ReadAllBytes(path).SequenceEqual(image))
             throw new Exception("exFAT readback " + Log.Text);
     }
 
@@ -138,6 +138,19 @@ public partial class Studio
         batch.Created(@"D:\Rainy-ok.txt");
         batch.Created(@"\\?\Volume{33333333-3333-3333-3333-333333333333}\Rainy-index.pdf");
         Require(batch.Count == 2 && batch.ReusedCount == 1, "receipt allowlist");
+        var test = Directory.CreateTempSubdirectory("Rainy-move-");
+        try
+        {
+            var folder = test.CreateSubdirectory("Хадгалсан").FullName;
+            var srcFile = Path.Combine(test.FullName, "Rainy-Зураг.png");
+            var existing = Path.Combine(folder, Path.GetFileName(srcFile));
+            File.WriteAllText(existing, "old");
+            File.WriteAllText(srcFile, "new");
+            Require(ExportReceipts.MoveToFolder(srcFile, folder) &&
+                File.ReadAllText(Path.Combine(folder, "Rainy-Зураг (1).png")) == "new" &&
+                File.ReadAllText(existing) == "old" && !File.Exists(srcFile), "folder collision");
+        }
+        finally { test.Delete(true); }
         Require(FormatBytes(8L << 40).EndsWith("TiB"), "large drive capacity");
         ShowPage(1);
         Theme(true);

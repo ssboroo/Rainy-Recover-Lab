@@ -59,6 +59,16 @@ try {
 } finally {
     Remove-Item Env:RAINY_DELETED_SAMPLE -ErrorAction SilentlyContinue
 }
+$previewLog = Join-Path $env:TEMP ('rainy-check-' + [guid]::NewGuid() + '.log')
+try {
+    $p = Start-Process -FilePath (Resolve-Path -LiteralPath $gui).Path -ArgumentList '--smoke' -WorkingDirectory (Resolve-Path $Output).Path -RedirectStandardError $previewLog -PassThru
+    if (!$p.WaitForExit(120000)) { $p.Kill($true); throw 'Sample preview timed out' }
+    $report = Get-Content -LiteralPath $previewLog -Raw
+    Write-Host $report
+    if ($p.ExitCode -ne 0 -or !$report -or $report -notmatch 'Rainy sample - WPF selected') { throw 'No verified deleted-file preview' }
+} finally {
+    Remove-Item -LiteralPath $previewLog -Force -ErrorAction SilentlyContinue
+}
 if ((Get-FileHash -LiteralPath $sample).Hash -ne $sampleHash) { throw 'Sample was modified by recovery' }
 
 python tools/binary_acceptance.py $engineSrc > (Join-Path $Output 'ACCEPTANCE.json')
