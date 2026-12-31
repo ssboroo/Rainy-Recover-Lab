@@ -187,6 +187,7 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
     match action {
         Action::Partitions => partition::list(&mut file, image_size, out),
         Action::Resilient(sector) => {
+            let sector = if file.is_device() { file.sector() } else { sector };
             if origin == 0 && volume_len == image_size {
                 super::maybe_progress("deep-scan", image_size);
                 let result = if super::runtime_threads() > 1 && !file.is_device() {

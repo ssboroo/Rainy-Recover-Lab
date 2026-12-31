@@ -55,37 +55,6 @@ pub fn list(f: &mut (impl Read + Seek), size: u64, filter: Option<&str>, out: &m
     rows.out.flush()
 }
 
-// Accept only a complete, non-sparse, single-attribute $MFT data mapping.
-fn mapping(record: &[u8], clusters: u64, g: &ntfs::Geometry) -> Option<(Vec<ntfs::Run>, u64)> {
-    if u16at(record, 22) & 3 != 1 || u64at(record, 32) != 0 { return None; }
-    let used = u32at(record, 24) as usize;
-    let mut p = u16at(record, 20) as usize;
-    if p < 48 || p % 8 != 0 || used > record.len() { return None; }
-    let mut result = None;
-    while p+4 <= used {
-        let kind = u32at(record, p);
-        if kind == 0xffff_ffff { return result; }
-        if kind == 0x20 || p+16 > used { return None; }
-        let len = u32at(record, p+4) as usize;
-        if len < 24 || len%8 != 0 || p+len > used { return None; }
-        let a = &record[p..p+len];
-        p += len;
-        if kind != 0x80 || a[9] != 0 { continue; }
-        if result.is_some() || len < 64 || a[8] != 1 || u16at(a,12) != 0 || u64at(a,16) != 0 { return None; }
-        let offset = u16at(a,32) as usize;
-        if offset < 64 { return None; }
-        let runs = ntfs::runs(a.get(offset..)?, 0, clusters, 4096)?;
-        let end = runs.last()?.vcn.checked_add(runs.last()?.clusters)?;
-        let bytes = u64at(a,48);
-        if runs.first()?.lcn?.checked_mul(g.cluster)? != g.mft ||
-            end != u64at(a,24).checked_add(1)? || bytes > end.checked_mul(g.cluster)? ||
-            bytes < 6*g.record || bytes % g.record != 0 || u64at(a,56) != bytes ||
-            runs.iter().any(|r| r.lcn.is_none()) { return None; }
-        result = Some((runs, bytes));
-    }
-    None
-}
-
 struct DirEnt { name: String, parent: u64, seq: u64 }
 type Dirs = HashMap<u64, DirEnt>;
 fn parent_path(mut reference: u64, root: Option<u64>, dirs: &Dirs) -> String {
@@ -116,53 +85,80 @@ fn parent_path(mut reference: u64, root: Option<u64>, dirs: &Dirs) -> String {
 }
 
 fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut Rows<impl Write>) -> io::Result<()> {
-    let clusters = u64at(b,40)*g.sector/g.cluster;
-    let mut raw = vec![0; g.record as usize];
-    read_at(f, g.mft, &mut raw)?;
-    let first = ntfs::fixup(&raw, g.sector as usize).ok_or_else(invalid)?;
-    let (runs, bytes) = mapping(&first, clusters, &g).ok_or_else(invalid)?;
-    if bytes > 512 << 20 { return Err(limit()); }
+    let (runs, bytes) = crate::fs_recover::mft_map(f, b, &g)?;
+    if crate::progress::requested() { crate::progress::enable("ntfs-mft", bytes); }
     let mut dirs = Dirs::new();
-    let mut files = Vec::new();
+    let mut files: Vec<(u64, String, u64)> = Vec::new();
     let mut root = None;
-    let mut run = 0;
     let mut skipped = 0;
-    for id in 0..bytes/g.record {
-        let mut pos = id*g.record;
+    let mut dir_bytes = 0usize;
+    let mut omitted_dirs = 0usize;
+    let mut file_bytes = 0usize;
+    // Read runs in bounded batches. Do not load the MFT as one allocation,
+    // discard results on large volumes, or seek for each individual record.
+    let mut buf = vec![0; 128 * 1024];
+    let mut run = 0;
+    let mut cursor = 0u64;
+    while cursor < bytes {
+        let used = (bytes - cursor).min(buf.len() as u64) as usize;
         let mut filled = 0;
-        while filled < raw.len() {
+        while filled < used {
+            let pos = cursor + filled as u64;
             let r = runs.get(run).ok_or_else(invalid)?;
-            let end = (r.vcn+r.clusters)*g.cluster;
+            let end = (r.vcn + r.clusters).checked_mul(g.cluster).ok_or_else(invalid)?;
             if pos >= end { run += 1; continue; }
-            let off = r.lcn.ok_or_else(invalid)?*g.cluster + (pos-r.vcn*g.cluster);
-            let n = (end-pos).min((raw.len()-filled) as u64) as usize;
-            read_at(f, off, &mut raw[filled..filled+n])?;
-            pos += n as u64;
+            let off = r.lcn.ok_or_else(invalid)? * g.cluster + (pos - r.vcn * g.cluster);
+            let n = (end-pos).min((used-filled) as u64) as usize;
+            read_at(f, off, &mut buf[filled..filled+n])?;
             filled += n;
         }
-        if !raw.starts_with(b"FILE") { continue; }
-        let Some(rec) = ntfs::fixup(&raw, g.sector as usize) else { skipped += 1; continue; };
-        let seq = u16at(&rec,16) as u64;
-        let reference = id | (seq << 48);
-        if id == 5 {
-            if seq != 0 && u16at(&rec,22)&3 == 3 && u64at(&rec,32)==0 { root = Some(reference); }
-            continue;
-        }
-        if let Some(mut names) = ntfs::directory_names(&rec).or_else(|| ntfs::deleted_directory_names(&rec)) {
-            if names.is_empty() { continue; }
-            let (name,parent) = names.pop().unwrap();
-            if clean(&name) { dirs.insert(id, DirEnt { name, parent, seq }); }
-        } else if let Some(deleted) = ntfs::deleted_record(&rec) {
-            for (name,parent) in deleted.names {
-                if clean(&name) { files.push((id,name,parent)); }
+        let first = cursor / g.record;
+        cursor += used as u64;
+        if crate::progress::requested() { crate::progress::set_bytes(cursor); }
+        for (index, raw) in buf[..used].chunks_exact(g.record as usize).enumerate() {
+            let id = first + index as u64;
+            if !raw.starts_with(b"FILE") { continue; }
+            let Some(rec) = ntfs::fixup(raw, g.sector as usize) else { skipped += 1; continue; };
+            let seq = u16at(&rec,16) as u64;
+            let reference = id | (seq << 48);
+            if id == 5 {
+                if seq != 0 && u16at(&rec,22)&3 == 3 && u64at(&rec,32)==0 { root = Some(reference); }
+                continue;
+            }
+            if let Some(mut names) = ntfs::directory_names(&rec).or_else(|| ntfs::deleted_directory_names(&rec)) {
+                if names.is_empty() { continue; }
+                let (name,parent) = names.pop().unwrap();
+                if clean(&name) {
+                    if dir_bytes + name.len() + 96 <= 48 << 20 {
+                        dir_bytes += name.len() + 96;
+                        dirs.insert(id, DirEnt { name, parent, seq });
+                    } else { omitted_dirs += 1; }
+                }
+            } else if let Some(deleted) = ntfs::deleted_record(&rec) {
+                for (name,parent) in deleted.names {
+                    if !clean(&name) { continue; }
+                    if rows.ext.is_some_and(|ext| !name.rsplit_once('.').is_some_and(|(_, s)| s.eq_ignore_ascii_case(ext))) {
+                        continue;
+                    }
+                    // Emit older entries instead of discarding every result if
+                    // the pending-name budget is reached. Unknown paths stay explicit.
+                    if file_bytes + name.len() + 64 > 8 << 20 {
+                        for (record, pending, reference) in files.drain(..) {
+                            rows.emit("NTFS", &parent_path(reference, root, &dirs), &pending, record)?;
+                        }
+                        file_bytes = 0;
+                    }
+                    file_bytes += name.len() + 64;
+                    files.push((id, name, parent));
+                }
             }
         }
-        if dirs.len()+files.len() > 65536 { return Err(limit()); }
     }
     for (id,name,parent) in files {
         let path = parent_path(parent,root,&dirs);
         rows.emit("NTFS",&path,&name,id)?;
     }
+    if omitted_dirs > 0 { eprintln!("Unresolved NTFS directories: {omitted_dirs}"); }
     if skipped > 0 { eprintln!("Skipped {skipped} invalid FILE records"); }
     Ok(())
 }
@@ -306,6 +302,69 @@ mod tests {
         };
         a[used..used+4].fill(255);
         b[24]=(60+used) as u8;
+    }
+
+    #[test]
+    fn torn_primary_header_uses_only_a_valid_mft_mirror() {
+        let mut img = vec![0u8; 16*512];
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[12]=2; img[13]=1; img[40]=16; img[48]=2; img[56]=14; img[64]=1;
+        img[510]=85; img[511]=170;
+        record(&mut img[14*512..],1,"",0);
+        record(&mut img[12*512..],0,"saved.txt",5);
+        assert!(scan(&img,None).unwrap().contains("saved.txt"));
+        img[14*512 + 510] = 0;
+        assert!(scan(&img,None).is_err());
+    }
+
+    #[test]
+    fn large_mft_last_record_is_visible_with_bounded_reads() {
+        // A virtual MFT just over 512 MiB. Only the first and last records
+        // occupy memory. Ensure the number of seeks scales with batches.
+        const COUNT: u64 = 1_048_577;
+        struct Sparse {
+            pos: u64,
+            reads: usize,
+            head: Vec<u8>,
+            tail: Vec<u8>,
+        }
+        impl Seek for Sparse {
+            fn seek(&mut self, where_: SeekFrom) -> io::Result<u64> {
+                let SeekFrom::Start(n) = where_ else { return Err(invalid()); };
+                self.pos = n;
+                Ok(n)
+            }
+        }
+        impl Read for Sparse {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(buf.len() <= 128 * 1024);
+                self.reads += 1;
+                buf.fill(0);
+                if self.pos == 1024 { buf[..512].copy_from_slice(&self.head); }
+                if self.pos == (COUNT + 1) * 512 { buf.copy_from_slice(&self.tail); }
+                self.pos += buf.len() as u64;
+                Ok(buf.len())
+            }
+        }
+        let mut head = vec![0; 512];
+        let mut tail = vec![0; 512];
+        record(&mut head, 1, "", 0);
+        let a = &mut head[56..];
+        a[24..32].copy_from_slice(&(COUNT - 1).to_le_bytes());
+        for pos in [40, 48, 56] {
+            a[pos..pos+8].copy_from_slice(&(COUNT * 512).to_le_bytes());
+        }
+        a[64..71].copy_from_slice(&[0x13, 1, 0, 16, 2, 0, 0]);
+        record(&mut tail, 0, "final.txt", 5);
+        let mut disk = Sparse { pos: 0, reads: 0, head, tail };
+        let mut boot = [0; 512];
+        boot[40..48].copy_from_slice(&(COUNT+2).to_le_bytes());
+        let g = ntfs::Geometry { sector: 512, cluster: 512, mft: 1024, record: 512 };
+        let mut output = Vec::new();
+        let mut rows = Rows { out: &mut output, ext: None, budget: 2048 };
+        scan_ntfs(&mut disk, &boot, g, &mut rows).unwrap();
+        assert!(String::from_utf8(output).unwrap().contains("final.txt\t1048576"));
+        assert!(disk.reads <= 4098);
     }
 
     #[test]

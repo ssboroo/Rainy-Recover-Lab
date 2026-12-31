@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "expected logical sector size 512 or 4096")
 }
-fn media_error(e: &io::Error) -> bool {
+pub(crate) fn media_error(e: &io::Error) -> bool {
     #[cfg(windows)]
     { matches!(e.raw_os_error(), Some(23 | 27 | 30 | 1117)) }
     #[cfg(not(windows))]
@@ -248,6 +248,27 @@ mod tests {
             assert_eq!(f.attempts,3);
         }
     }
+    #[test]
+    fn cached_raw_reader_isolates_one_bad_sector() {
+        for n in [512usize, 4096] {
+            let mut data = vec![0; n * 12];
+            for sector in [0, 4, 6, 11] {
+                data[sector*n..sector*n+5].copy_from_slice(b"%PDF-");
+            }
+            let fault = Fault { bytes: Cursor::new(data), from: 5*n as u64,
+                end: 6*n as u64, attempts: 0, once: false };
+            let size = 12*n as u64;
+            let mut source = crate::source::AlignedReader::new(fault, size, n).unwrap();
+            let mut out = Vec::new();
+            scan(&mut source, size, n, &mut out).unwrap();
+            let result = String::from_utf8(out).unwrap();
+            assert_eq!(result.matches("bad\t").count(), 1, "{result}");
+            assert!(result.contains(&format!("bad\t{}\t{n}\n", n*5)));
+            assert_eq!(result.matches("\tPDF\n").count(), 4);
+            assert!(source.inner_mut().attempts <= 4);
+        }
+    }
+
     #[test]
     fn lab_unaligned_extent_8tb(){
         let size=8_000_000_000_000u64;

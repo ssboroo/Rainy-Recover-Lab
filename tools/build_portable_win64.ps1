@@ -51,6 +51,15 @@ dotnet run --project tools/DeletedSample/DeletedSample.csproj -c Release -- (Res
 if ($LASTEXITCODE -ne 0) { throw 'Could not generate the deleted-file sample' }
 python tools/check_deleted_sample.py $engineSrc $sample
 if ($LASTEXITCODE -ne 0) { throw 'Deleted file verification failed' }
+$sampleHash = (Get-FileHash -LiteralPath $sample).Hash
+$env:RAINY_DELETED_SAMPLE = (Resolve-Path -LiteralPath $sample).Path
+try {
+    cargo test --bin rainy-recover windows_publication_preserves_name_collisions -- --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Windows publication failed' }
+} finally {
+    Remove-Item Env:RAINY_DELETED_SAMPLE -ErrorAction SilentlyContinue
+}
+if ((Get-FileHash -LiteralPath $sample).Hash -ne $sampleHash) { throw 'Sample was modified by recovery' }
 
 python tools/binary_acceptance.py $engineSrc > (Join-Path $Output 'ACCEPTANCE.json')
 if ($LASTEXITCODE -ne 0) { throw 'Binary acceptance failed' }

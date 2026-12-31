@@ -138,6 +138,8 @@ pub struct AlignedReader<R> {
     size: u64,
     sector: usize,
     cache: Vec<u8>,
+    cache_start: usize,
+    narrow_until: u64,
     cache_at: u64,
     cache_len: usize,
 }
@@ -148,12 +150,17 @@ impl<R> AlignedReader<R> {
             return Err(invalid("expected logical sector size 512 or 4096"));
         }
         let cache_len = (128 * 1024 / sector) * sector;
+        // Keep the address as well as the size aligned on raw Windows volumes.
+        let cache = vec![0u8; cache_len + 4095];
+        let cache_start = cache.as_ptr().align_offset(4096);
         Ok(Self {
             inner,
             pos: 0,
             size,
             sector,
-            cache: vec![0; cache_len.max(sector)],
+            cache,
+            cache_start,
+            narrow_until: 0,
             cache_at: 0,
             cache_len: 0,
         })
@@ -176,46 +183,39 @@ impl<R: Read + Seek> AlignedReader<R> {
     fn refill(&mut self) -> io::Result<()> {
         let sector = self.sector as u64;
         let aligned = self.pos - self.pos % sector;
-        if aligned >= self.size && self.size > 0 {
-            self.cache_at = aligned;
-            self.cache_len = 0;
-            return Ok(());
-        }
+        // Invalidate first. A failed OS read may already have touched the buffer.
+        self.cache_len = 0;
         let remain = self.size.saturating_sub(aligned);
-        let mut want = (self.cache.len() as u64).min(remain.max(sector));
-        if want % sector != 0 {
-            want = want.div_ceil(sector) * sector;
-        }
-        // Device size is normally a sector multiple. If a short tail exists, still
-        // request a full sector from the inner device, then expose only `size`.
-        if aligned.saturating_add(want) > self.size && self.size % sector != 0 {
-            want = remain.div_ceil(sector) * sector;
-        }
-        want = want.min(self.cache.len() as u64);
-        if want == 0 {
-            self.cache_len = 0;
-            return Ok(());
-        }
-        if self.inner.seek(SeekFrom::Start(aligned))? != aligned {
-            return Err(io::Error::other("unexpected seek position"));
-        }
-        let mut got = 0usize;
-        let target = want as usize;
-        while got < target {
-            match self.inner.read(&mut self.cache[got..target]) {
-                Ok(0) => break,
-                Ok(n) => got += n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
+        if remain == 0 { return Ok(()); }
+        let window = (128 * 1024u64).min(remain).div_ceil(sector) * sector;
+        let mut target = if aligned < self.narrow_until { sector } else { window };
+        let mut interrupted = 0;
+        loop {
+            if self.inner.seek(SeekFrom::Start(aligned))? != aligned {
+                return Err(io::Error::other("unexpected seek position"));
+            }
+            let buf = &mut self.cache[self.cache_start..self.cache_start + target as usize];
+            match self.inner.read(buf) {
+                Ok(got) if got > 0 && (got % self.sector == 0 || got as u64 >= remain) => {
+                    self.cache_at = aligned;
+                    self.cache_len = (got as u64).min(remain) as usize;
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted && interrupted < 3 => {
+                    interrupted += 1;
+                    continue;
+                }
+                Err(e) if target == sector || !crate::media::media_error(&e) => return Err(e),
+                Ok(_) if target == sector => return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof, "short device sector")),
+                _ => {
+                    // A later bad sector must not poison earlier good sectors.
+                    // Avoid probing that same bad sector for each neighbour.
+                    self.narrow_until = aligned.saturating_add(window);
+                    target = sector;
+                }
             }
         }
-        let visible = got.min(remain as usize);
-        self.cache_at = aligned;
-        self.cache_len = visible;
-        if visible == 0 && remain > 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short device read"));
-        }
-        Ok(())
     }
 }
 
@@ -229,14 +229,18 @@ impl<R: Read + Seek> Read for AlignedReader<R> {
         while copied < want {
             let cache_end = self.cache_at + self.cache_len as u64;
             if self.cache_len == 0 || self.pos < self.cache_at || self.pos >= cache_end {
-                self.refill()?;
+                if let Err(error) = self.refill() {
+                    self.pos -= copied as u64;
+                    return Err(error);
+                }
                 if self.cache_len == 0 {
                     break;
                 }
             }
             let off = (self.pos - self.cache_at) as usize;
             let n = (want - copied).min(self.cache_len - off);
-            dst[copied..copied + n].copy_from_slice(&self.cache[off..off + n]);
+            let begin = self.cache_start + off;
+            dst[copied..copied + n].copy_from_slice(&self.cache[begin..begin + n]);
             copied += n;
             self.pos += n as u64;
         }
@@ -454,16 +458,16 @@ fn device_geometry(file: &File, class: &Classified) -> io::Result<(u64, usize)> 
 
 #[cfg(windows)]
 fn windows_geometry(file: &File, class: &Classified) -> io::Result<(u64, usize)> {
-    if let Ok((size, sector)) = windows_geometry_ex(file) {
-        return Ok((size, sector));
+    let geometry = windows_geometry_ex(file);
+    // A drive geometry query on a partition can return the whole device's
+    // capacity. Use the length of the opened volume for bounds.
+    if !matches!(class.kind, SourceKind::Volume { .. }) {
+        if let Ok(pair) = geometry { return Ok(pair); }
     }
     let size = windows_length(file)?;
-    let sector = match class.kind {
-        SourceKind::Volume { .. } => 512,
-        _ => 512,
-    };
-    if size == 0 {
-        return Err(invalid("device size is zero"));
+    let sector = geometry.map(|(_, n)| n).unwrap_or(512);
+    if size == 0 || size % sector as u64 != 0 {
+        return Err(invalid("invalid device length"));
     }
     Ok((size, sector))
 }

@@ -26,7 +26,7 @@ pub struct Recovered<R> {
 }
 
 fn mapping(record: &[u8], clusters: u64, g: &ntfs::Geometry) -> Option<(Vec<ntfs::Run>, u64)> {
-    if u16at(record, 22) & 1 == 0 || u64at(record, 32) != 0 { return None; }
+    if u16at(record, 22) & 3 != 1 || u64at(record, 32) != 0 { return None; }
     let used = u32at(record, 24) as usize;
     let mut p = u16at(record, 20) as usize;
     if p < 48 || p % 8 != 0 || used > record.len() { return None; }
@@ -45,14 +45,39 @@ fn mapping(record: &[u8], clusters: u64, g: &ntfs::Geometry) -> Option<(Vec<ntfs
         if offset < 64 { return None; }
         let runs = ntfs::runs(a.get(offset..)?, 0, clusters, 4096)?;
         let end = runs.last()?.vcn.checked_add(runs.last()?.clusters)?;
-        let bytes = u64at(a, 48);
+        let size = u64at(a, 48);
+        let bytes = u64at(a, 56);
         if runs.first()?.lcn?.checked_mul(g.cluster)? != g.mft ||
-            end != u64at(a, 24).checked_add(1)? || bytes > end.checked_mul(g.cluster)? ||
-            bytes < 6 * g.record || bytes % g.record != 0 || u64at(a, 56) != bytes ||
+            end != u64at(a, 24).checked_add(1)? || size > end.checked_mul(g.cluster)? ||
+            bytes < 6 * g.record || bytes % g.record != 0 || bytes > size ||
+            size > clusters.checked_mul(g.cluster)? ||
             runs.iter().any(|r| r.lcn.is_none()) { return None; }
         result = Some((runs, bytes));
     }
     None
+}
+
+// Both listing and recovery must use the same validated MFT. Only consult
+// the mirrored system record if the primary cannot be read or fixed up.
+pub(crate) fn mft_map(
+    f: &mut (impl Read + Seek), boot: &[u8], g: &ntfs::Geometry,
+) -> io::Result<(Vec<ntfs::Run>, u64)> {
+    let volume = u64at(boot, 40).checked_mul(g.sector).ok_or_else(invalid)?;
+    let mut raw = vec![0; g.record as usize];
+    let mut load = |at| {
+        read_at(f, at, &mut raw)?;
+        ntfs::fixup(&raw, g.sector as usize).ok_or_else(invalid)
+    };
+    let first = match load(g.mft) {
+        Ok(record) => record,
+        Err(primary) => {
+            let mirror = ntfs::mirror_offset(boot, volume).filter(|&v| v > 0).ok_or(primary)?;
+            let record = load(mirror)?;
+            eprintln!("Using NTFS mirror after unreadable MFT header");
+            record
+        }
+    };
+    mapping(&first, volume / g.cluster, g).ok_or_else(invalid)
 }
 
 fn read_record(f: &mut (impl Read + Seek), runs: &[ntfs::Run], g: &ntfs::Geometry, id: u64) -> io::Result<Vec<u8>> {
@@ -95,9 +120,13 @@ fn extents_payload<R>(input: R, parts: Vec<(Option<u64>, u64)>) -> io::Result<cr
 fn ntfs_parts(origin: u64, data: &ntfs::DataAttr, cluster: u64, image_len: u64) -> io::Result<Vec<(Option<u64>, u64)>> {
     if data.flags & 0x4001 != 0 { return Err(invalid()); }
     let mut parts = Vec::new();
-    let mut left = data.size;
+    if data.initialized > data.size { return Err(invalid()); }
+    let mut left = data.initialized;
+    let mut expected_vcn = 0u64;
     for run in &data.runs {
         if left == 0 { break; }
+        if run.vcn != expected_vcn { return Err(invalid()); }
+        expected_vcn = expected_vcn.checked_add(run.clusters).ok_or_else(invalid)?;
         let bytes = run.clusters.checked_mul(cluster).ok_or_else(invalid)?;
         let take = left.min(bytes);
         let start = match run.lcn {
@@ -111,7 +140,12 @@ fn ntfs_parts(origin: u64, data: &ntfs::DataAttr, cluster: u64, image_len: u64) 
         parts.push((start, take));
         left -= take;
     }
-    if left > 0 { Err(invalid()) } else { Ok(parts) }
+    if left > 0 { return Err(invalid()); }
+    // Never expose stale physical bytes past the NTFS valid data length.
+    if data.size > data.initialized {
+        parts.push((None, data.size - data.initialized));
+    }
+    Ok(parts)
 }
 
 fn recover_ntfs_data(
@@ -149,22 +183,17 @@ pub fn ntfs(file: BlockSource, origin: u64, volume_len: u64, record: u64) -> io:
     read_at(&mut vol, 0, &mut boot)?;
     let g = ntfs::parse(&boot, volume_len).ok_or_else(invalid)?;
     let clusters = u64at(&boot, 40) * g.sector / g.cluster;
-    let first = read_record(&mut vol, &[ntfs::Run { vcn: 0, lcn: Some(g.mft / g.cluster), clusters: 1 }], &g, 0)
-        .or_else(|_| {
-            let mut raw = vec![0; g.record as usize];
-            read_at(&mut vol, g.mft, &mut raw)?;
-            ntfs::fixup(&raw, g.sector as usize).ok_or_else(invalid)
-        })?;
-    let (runs, bytes) = mapping(&first, clusters, &g).ok_or_else(invalid)?;
+    let (runs, bytes) = mft_map(&mut vol, &boot, &g)?;
     if record >= bytes / g.record { return Err(invalid()); }
     let rec = read_record(&mut vol, &runs, &g, record)?;
     let deleted = ntfs::deleted_record(&rec).ok_or_else(invalid)?;
     let name = deleted.names.first().map(|n| n.0.clone()).unwrap_or_else(|| format!("mft-{record}"));
     let data = recover_ntfs_data(&mut vol, &rec, &runs, &g, clusters, volume_len, record)?;
-    let bitmap = ntfs_bitmap(&mut vol, &runs, &g, clusters, volume_len);
+
     let integrity = if data.resident.is_some() {
         "resident"
     } else {
+        let bitmap = ntfs_bitmap(&mut vol, &runs, &g, clusters, volume_len);
         ntfs::allocation_status(&ntfs::assess_runs(&bitmap, &data.runs, clusters))
     };
     let payload = if let Some(v) = data.resident.clone() {
@@ -294,12 +323,17 @@ pub fn exfat(file: BlockSource, origin: u64, volume_len: u64, first_cluster: u64
     let bitmap = load_exfat_bitmap(&mut vol, &g, &fat);
     let integrity = if !complete { "partial" } else { exfat::allocation_status(exfat::assess_chain(&bitmap, &g, &nodes)) };
     let mut parts = Vec::new();
-    let mut left = deleted.size;
+    let mut left = deleted.valid_size;
     for n in &nodes {
+        if left == 0 { break; }
         let off = origin + g.offset(*n).ok_or_else(invalid)?;
         let take = left.min(g.cluster_bytes);
         parts.push((Some(off), take));
         left -= take;
+    }
+    if left != 0 { return Err(invalid()); }
+    if deleted.valid_size < deleted.size {
+        parts.push((None, deleted.size - deleted.valid_size));
     }
     if deleted.size == 0 {
         return Ok(Recovered {
@@ -360,6 +394,19 @@ pub fn check(mut recovered: Recovered<BlockSource>, out: &mut impl Write) -> io:
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn initialized_length_masks_stale_disk_bytes_and_rejects_gaps() {
+        let mut attr = ntfs::DataAttr { resident: None, size: 8, initialized: 3,
+            start_vcn: 0, flags: 0, runs: vec![ntfs::Run { vcn: 0, lcn: Some(1), clusters: 2 }] };
+        let parts = ntfs_parts(0, &attr, 4, 12).unwrap();
+        let mut p = extents_payload(Cursor::new(b"----abcSTALE"), parts).unwrap();
+        let mut bytes = Vec::new();
+        p.read_to_end(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"abc\0\0\0\0\0");
+        attr.runs[0].vcn = 1;
+        assert!(ntfs_parts(0, &attr, 4, 12).is_err());
+    }
 
     #[test]
     fn payload_reads_resident() {

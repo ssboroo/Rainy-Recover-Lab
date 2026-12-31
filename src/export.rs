@@ -281,6 +281,24 @@ pub(crate) mod win {
         writeln!(out,"repaired-candidate\t{path}\t{len}")
     }
 
+    // Different deleted directories often contain the same file name.
+    // Pick a free leaf, then publish with CREATE_NEW and a no-replace rename.
+    fn free_leaf(dir: &str, name: &str) -> io::Result<String> {
+        let (stem, ext) = match name.rfind('.') {
+            Some(at) => name.split_at(at),
+            None => (name, ""),
+        };
+        for i in 0..=4096 {
+            let suffix = if i == 0 { String::new() } else { format!(" ({i})") };
+            let path = format!(r"{dir}\Rainy-{stem}{suffix}{ext}");
+            if !std::path::Path::new(&path).try_exists()? &&
+               !std::path::Path::new(&format!("{path}.partial")).try_exists()? {
+                return Ok(path);
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+
     pub fn recovered(source:BlockSource,mut recovered:crate::fs_recover::Recovered<BlockSource>,drive:&str,out:&mut impl Write)->io::Result<()> {
         let root=OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(format!("{drive}\\"))?;
         let dst=volume(&root,true)?;
@@ -288,7 +306,10 @@ pub(crate) mod win {
         reject_overlap(&src_guid,&src_ids,&dst,disk(&dst)?)?;
         if !recovered.complete {return Err(io::Error::new(io::ErrorKind::InvalidData,"partial recovery is not exported"));}
         let name=crate::payload::safe_name(&recovered.name);
-        let path=format!(r"{dst}\Rainy-{name}");
+        if recovered.integrity == "allocated" {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "clusters already reallocated"));
+        }
+        let path = free_leaf(&dst, &name)?;
         let len=recovered.size;
         publish_stream(&path,&mut recovered.payload,len)?;
         writeln!(out,"recovered-candidate\t{path}\t{len}\tintegrity={}",recovered.integrity)
@@ -343,7 +364,7 @@ pub(crate) mod win {
         let (src_guid, src_ids)=source_mapping(&source)?;
         reject_overlap(&src_guid,&src_ids,&dst,disk(&dst)?)?;
         let first=map.split(':').next().unwrap().parse::<u64>().map_err(|_|denied())?;
-        let path=format!(r"{dst}\Rainy-parts-{first:016X}.{}",kind.to_ascii_lowercase());
+        let path = free_leaf(&dst, &format!("parts-{first:016X}.{}",kind.to_ascii_lowercase()))?;
         let len=chain.len;
         publish(&path,&mut chain,0,len,kind)?;
         writeln!(out,"assembled-candidate\t{path}\t{len}")
@@ -452,6 +473,59 @@ pub(crate) mod win {
         assert_eq!(fs::read(&path)?, image);
         assert_eq!(fs::read_dir(&dir)?.count(), 4);
         fs::remove_dir_all(dir)
+    }
+
+    #[test]
+    fn windows_publication_preserves_name_collisions() -> io::Result<()> {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("rainy-duplicates-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("Rainy-Зураг.png"), b"first")?;
+        fs::write(dir.join("Rainy-Зураг (1).png.partial"), b"previous")?;
+        let path = free_leaf(dir.to_str().unwrap(), "Зураг.png")?;
+        assert!(path.ends_with("Rainy-Зураг (2).png"));
+        publish_stream(&path, &mut io::Cursor::new(b"second"), 6)?;
+        assert_eq!(fs::read(&path)?, b"second");
+        assert_eq!(fs::read(dir.join("Rainy-Зураг.png"))?, b"first");
+        assert_eq!(fs::read(dir.join("Rainy-Зураг (1).png.partial"))?, b"previous");
+        fs::remove_dir_all(dir)?;
+
+        // The packaging job also supplies the generated, unmounted FAT image.
+        // No production export policy is relaxed. The only target is a new
+        // test directory, reached by GUID like a real Windows publication.
+        if let Some(sample) = std::env::var_os("RAINY_DELETED_SAMPLE") {
+            let mut file = BlockSource::open(&sample, true)?;
+            let len = file.len();
+            assert_eq!(len, 70_000 * 512);
+            let mut listing = Vec::new();
+            crate::fat_index::list(&mut file, len, Some("PNG"), &mut listing)?;
+            let rows = String::from_utf8(listing).unwrap();
+            let row = rows.lines().find(|s| s.starts_with("PNG\t")).unwrap();
+            let entry = row.split('\t').nth(4).unwrap().parse().unwrap();
+            let (kind, map) = crate::fat_index::chain(&mut file, len, entry)?;
+            assert_eq!(kind, "PNG");
+            let mut chain = crate::fragments::Chain::from_fat(file, len, &map)?;
+            let size = candidate(&mut chain, kind, 0)?;
+            assert_eq!(size, chain.len);
+            let bytes = include_bytes!("../desktop/Assets/RainDisk.ico");
+            let p = 6 + 16 * (u16::from_le_bytes([bytes[4],bytes[5]]) as usize - 1);
+            let start = number(bytes, p+12) as usize;
+            let expected = &bytes[start..start + number(bytes, p+8) as usize];
+            assert_eq!(size, expected.len() as u64);
+            let work = std::env::temp_dir().join(format!("rainy-real-output-{}", std::process::id()));
+            fs::create_dir(&work)?;
+            let folder = OpenOptions::new().access_mode(0).custom_flags(0x02000000).open(&work)?;
+            let guid = volume(&folder, false)?;
+            let relative: std::path::PathBuf = work.components().skip(2).collect();
+            let name = format!(r"{guid}\{}\Rainy-restored.png",relative.display());
+            publish(&name, &mut chain, 0, size, kind)?;
+            assert_eq!(fs::read(work.join("Rainy-restored.png"))?, expected);
+            assert_eq!(fs::read_dir(&work)?.count(), 1);
+            eprintln!("Rainy sample - verified on-disk PNG via volume GUID, {size} bytes");
+            drop(folder);
+            fs::remove_dir_all(work)?;
+        }
+        Ok(())
     }
 
     #[test]
