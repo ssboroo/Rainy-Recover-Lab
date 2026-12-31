@@ -99,8 +99,15 @@ fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut
     let mut buf = vec![0; 128 * 1024];
     let mut run = 0;
     let mut cursor = 0u64;
+    let record = g.record as usize;
+    let batch = buf.len() / record * record;
+    let mut holes = vec![false; batch / record];
+    let mut unreadable = 0usize;
+    let mut consecutive = 0usize;
+    let mut stopped = false;
     while cursor < bytes {
-        let used = (bytes - cursor).min(buf.len() as u64) as usize;
+        holes.fill(false);
+        let mut used = (bytes - cursor).min(batch as u64) as usize;
         let mut filled = 0;
         while filled < used {
             let pos = cursor + filled as u64;
@@ -109,13 +116,46 @@ fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut
             if pos >= end { run += 1; continue; }
             let off = r.lcn.ok_or_else(invalid)? * g.cluster + (pos - r.vcn * g.cluster);
             let n = (end-pos).min((used-filled) as u64) as usize;
-            read_at(f, off, &mut buf[filled..filled+n])?;
+            match read_at(f, off, &mut buf[filled..filled+n]) {
+                Ok(()) => consecutive = 0,
+                Err(e) if crate::media::media_error(&e) => {
+                    // Disregard the entire failed read, including any partial data.
+                    // Isolate unreadable records, even across run boundaries.
+                    let mut slot = filled;
+                    while slot < filled+n {
+                        let index = slot / record;
+                        let end = ((index+1)*record).min(filled+n);
+                        let at = off + (slot-filled) as u64;
+                        if !holes[index] {
+                            match read_at(f, at, &mut buf[slot..end]) {
+                                Ok(()) => consecutive = 0,
+                                Err(err) if crate::media::media_error(&err) => {
+                                    holes[index] = true;
+                                    unreadable += 1;
+                                    consecutive += 1;
+                                    eprintln!("Unreadable MFT record {} at volume byte {at}", cursor/g.record+index as u64);
+                                    if consecutive >= 16 || unreadable >= 4096 {
+                                        used = index * record;
+                                        stopped = true;
+                                        break;
+                                    }
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        }
+                        slot = end;
+                    }
+                    if stopped { break; }
+                }
+                Err(e) => return Err(e),
+            }
             filled += n;
         }
         let first = cursor / g.record;
         cursor += used as u64;
         if crate::progress::requested() { crate::progress::set_bytes(cursor); }
         for (index, raw) in buf[..used].chunks_exact(g.record as usize).enumerate() {
+            if holes[index] { continue; }
             let id = first + index as u64;
             if !raw.starts_with(b"FILE") { continue; }
             let Some(rec) = ntfs::fixup(raw, g.sector as usize) else { skipped += 1; continue; };
@@ -153,6 +193,7 @@ fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut
                 }
             }
         }
+        if stopped { break; }
     }
     for (id,name,parent) in files {
         let path = parent_path(parent,root,&dirs);
@@ -160,6 +201,10 @@ fn scan_ntfs(f: &mut (impl Read + Seek), b: &[u8], g: ntfs::Geometry, rows: &mut
     }
     if omitted_dirs > 0 { eprintln!("Unresolved NTFS directories: {omitted_dirs}"); }
     if skipped > 0 { eprintln!("Skipped {skipped} invalid FILE records"); }
+    if unreadable != 0 {
+        rows.out.flush()?;
+        return Err(io::Error::other(format!("NTFS scan incomplete: {unreadable} unreadable MFT records")));
+    }
     Ok(())
 }
 
@@ -315,6 +360,43 @@ mod tests {
         assert!(scan(&img,None).unwrap().contains("saved.txt"));
         img[14*512 + 510] = 0;
         assert!(scan(&img,None).is_err());
+    }
+
+    #[test]
+    fn bad_sector_skips_only_affected_records_and_reports_partial_result() {
+        struct Damaged(std::io::Cursor<Vec<u8>>, usize);
+        impl Seek for Damaged {
+            fn seek(&mut self, p: SeekFrom) -> io::Result<u64> { self.0.seek(p) }
+        }
+        impl Read for Damaged {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let p = self.0.position();
+                let n = self.0.read(buf)?;
+                // Even a fully valid-looking buffer must not be trusted on failure.
+                if p < 5*512 && p + n as u64 > 4*512 {
+                    self.1 += 1;
+                    return Err(io::Error::from_raw_os_error(if cfg!(windows) { 23 } else { 5 }));
+                }
+                Ok(n)
+            }
+        }
+        let mut img = vec![0u8; 16*512];
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[12]=2; img[13]=1; img[40]=16; img[48]=2; img[64]=1;
+        img[510]=85; img[511]=170;
+        record(&mut img[2*512..],1,"",0);
+        record(&mut img[3*512..],0,"first.txt",5);
+        record(&mut img[4*512..],0,"bad.txt",5);
+        record(&mut img[5*512..],0,"next.txt",5);
+        record(&mut img[12*512..],0,"last.txt",5);
+        let mut disk = Damaged(std::io::Cursor::new(img),0);
+        let mut out = Vec::new();
+        let error = list(&mut disk,16*512,None,&mut out).unwrap_err();
+        let s = String::from_utf8(out).unwrap();
+        assert!(error.to_string().contains("1 unreadable"));
+        assert_eq!(disk.1, 2);
+        assert!(s.contains("first.txt") && s.contains("next.txt") && s.contains("last.txt"));
+        assert!(!s.contains("bad.txt"));
     }
 
     #[test]

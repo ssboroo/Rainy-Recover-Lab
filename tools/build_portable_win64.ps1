@@ -47,10 +47,16 @@ Copy-Item README-PORTABLE.txt $Output
 Copy-Item desktop/START-MN.txt $Output
 
 $sample = Join-Path $Output 'Rainy-Sample.img'
-dotnet run --project tools/DeletedSample/DeletedSample.csproj -c Release -- (Resolve-Path 'desktop/Assets/RainDisk.ico').Path ([IO.Path]::GetFullPath($sample))
-if ($LASTEXITCODE -ne 0) { throw 'Could not generate the deleted-file sample' }
-python tools/check_deleted_sample.py $engineSrc $sample
-if ($LASTEXITCODE -ne 0) { throw 'Deleted file verification failed' }
+$fixtureDir = [IO.Directory]::CreateTempSubdirectory('rainy-ntfs-')
+try {
+    $ntfs = Join-Path $fixtureDir.FullName 'ntfs.img'
+    dotnet run --project tools/DeletedSample/DeletedSample.csproj -c Release -- (Resolve-Path 'desktop/Assets/RainDisk.ico').Path ([IO.Path]::GetFullPath($sample)) $ntfs
+    if ($LASTEXITCODE -ne 0) { throw 'Could not generate the deleted-file samples' }
+    python tools/check_deleted_sample.py $engineSrc $sample $ntfs
+    if ($LASTEXITCODE -ne 0) { throw 'Deleted file verification failed' }
+} finally {
+    Remove-Item -LiteralPath $fixtureDir.FullName -Recurse -Force
+}
 $sampleHash = (Get-FileHash -LiteralPath $sample).Hash
 $env:RAINY_DELETED_SAMPLE = (Resolve-Path -LiteralPath $sample).Path
 try {

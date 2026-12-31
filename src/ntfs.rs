@@ -142,6 +142,11 @@ pub fn allocation_status(a:&Allocation)->&'static str{
 }
 /// Assess supplied runs against a verified volume bitmap. Free does not prove original data survives.
 pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
+ assess_runs_with(runs, volume_clusters, |byte| usize::try_from(byte).ok().and_then(|i|bitmap.get(i)).copied())
+}
+
+/// Fetch allocation bytes on demand. Absence of a byte is never evidence of free space.
+pub fn assess_runs_with(runs:&[Run],volume_clusters:u64,mut get:impl FnMut(u64)->Option<u8>)->Allocation{
  let mut budget=1048576u64;
  let mut expected=0u64;
  let mut unknown=false;
@@ -154,7 +159,7 @@ pub fn assess_runs(bitmap:&[u8],runs:&[Run],volume_clusters:u64)->Allocation{
  if end>volume_clusters||run.clusters>budget{return Allocation::Unknown;}
  budget-=run.clusters;
  for n in start..end{
- match usize::try_from(n/8).ok().and_then(|i|bitmap.get(i)){
+ match get(n/8){
  Some(v) if v&(1u8<<(n%8))!=0=>return Allocation::Allocated,
  Some(_)=>{},
  None=>unknown=true
@@ -353,7 +358,7 @@ pub fn record_data(b:&[u8],volume_clusters:u64)->Option<(Option<DataAttr>,Option
   if a[9]!=0{continue;}
   if kind==0x20{
    if a[8]==0{list_res=Some(resident_value(a)?.to_vec());}
-   else{let (runs,_,size,_,_)=nonresident_runs(a,volume_clusters)?;list_runs=Some((runs,size));}
+   else{let (runs,size,initialized,_,_)=nonresident_runs(a,volume_clusters)?;if initialized!=size{return None;}list_runs=Some((runs,size));}
   }else if kind==0x80{
    if a[8]==0{
     let v=resident_value(a)?;

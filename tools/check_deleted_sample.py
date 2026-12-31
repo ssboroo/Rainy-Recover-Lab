@@ -46,3 +46,27 @@ with tempfile.TemporaryDirectory() as folder:
     damaged.write_bytes(b)
     run("--fat-chain", entry, "CHECK", src=damaged, ok=False)
     print("Rainy sample - rejected a CRC error and a reallocated cluster")
+
+# No offsets, names or original contents are supplied to deep scan. Verify
+# its result through the shipping verifier and preview paths, then compare.
+ntfs = Path(sys.argv[3]).resolve()
+before = hashlib.sha256(ntfs.read_bytes()).digest()
+assert "NTFS Some" in run("--geometry", src=ntfs)
+hits = [line.split("\t") for line in run("--scan-resilient", "512", src=ntfs).splitlines()
+        if line.startswith("found\t") and line.endswith("\tPNG")]
+assert len(hits) == 1, hits[:3]
+offset = hits[0][1]
+verified = run("--verify", "PNG", offset, src=ntfs).strip().split("\t")
+assert verified == ["readable", offset, "PNG", str(len(original))], verified
+view = subprocess.run([engine, "--preview", ntfs, "--offset", offset,
+                       "--length", verified[-1], "--json"], timeout=30, capture_output=True, check=True)
+assert base64.b64decode(json.loads(view.stdout)["image_base64"], validate=True) == original
+print("Rainy sample - NTFS deep scan and exact PNG readback", len(original), "bytes")
+deleted = run("--deleted", src=ntfs)
+record_ids = [row.split("\t")[-1] for row in deleted.splitlines() if "\tБороо.png\t" in row]
+print("Rainy sample - NTFS named records after driver deletion", len(record_ids))
+if record_ids:
+    entry = json.loads(run("--ntfs-recover", record_ids[0], "PREVIEW", src=ntfs))
+    assert base64.b64decode(entry["image_base64"], validate=True) == original
+assert before == hashlib.sha256(ntfs.read_bytes()).digest()
+

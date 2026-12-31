@@ -4,7 +4,7 @@ using DiscUtils.Fat;
 
 // Build a disposable volume entirely in memory. The filesystem driver creates
 // and deletes a regular file. No host disk or mounted volume is a test target.
-if (args.Length != 2) throw new ArgumentException("Expected application icon and new sample image path");
+if (args.Length != 3) throw new ArgumentException("Expected application icon and new FAT32 and NTFS image paths");
 var icon = File.ReadAllBytes(args[0]);
 var pos = 6 + (BitConverter.ToUInt16(icon, 4) - 1) * 16;
 var original = icon.AsSpan(BitConverter.ToInt32(icon, pos + 12), BitConverter.ToInt32(icon, pos + 8)).ToArray();
@@ -48,3 +48,28 @@ using (var volume = new FatFileSystem(memory))
 using var image = new FileStream(args[1], FileMode.CreateNew, FileAccess.Write, FileShare.None);
 image.Write(bytes);
 Console.WriteLine($"Rainy sample - deleted PHOTOS/RAINY.PNG {original.Length} bytes SHA256={Convert.ToHexString(SHA256.HashData(original))}");
+
+// Independently exercise the common case where the NTFS driver removes
+// the name as part of unlink. Only the FAT32 example ships to users.
+const int capacity = 64 * 1024 * 1024;
+var ntfs = new byte[capacity];
+using (var memory = new MemoryStream(ntfs))
+using (var volume = DiscUtils.Ntfs.NtfsFileSystem.Format(memory, "Rainy",
+           DiscUtils.Geometry.FromCapacity(capacity), 0, capacity / 512))
+{
+    const string file = @"Зураг\Бороо.png";
+    volume.CreateDirectory("Зураг");
+    using (var output = volume.OpenFile(file, FileMode.CreateNew, FileAccess.Write))
+        output.Write(original, 0, original.Length);
+    using (var reopened = volume.OpenFile(file, FileMode.Open, FileAccess.Read))
+    {
+        var check = new byte[original.Length];
+        reopened.ReadExactly(check);
+        if (!check.SequenceEqual(original)) throw new IOException("NTFS write mismatch");
+    }
+    volume.DeleteFile(file);
+    if (volume.FileExists(file)) throw new IOException("NTFS deletion failed");
+}
+using var testImage = new FileStream(args[2], FileMode.CreateNew, FileAccess.Write, FileShare.None);
+testImage.Write(ntfs);
+Console.WriteLine("Rainy sample - NTFS wrote, reopened and deleted the photo in memory");

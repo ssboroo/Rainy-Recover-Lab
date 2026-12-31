@@ -106,11 +106,42 @@ fn copy_runs(f: &mut (impl Read + Seek), runs: &[ntfs::Run], cluster: u64, size:
     Ok(out)
 }
 
-fn ntfs_bitmap(f: &mut (impl Read + Seek), runs: &[ntfs::Run], g: &ntfs::Geometry, clusters: u64, image_len: u64) -> Vec<u8> {
-    let Ok(rec) = read_record(f, runs, g, 6) else { return Vec::new(); };
-    let Some((Some(data), _, _)) = ntfs::record_data(&rec, clusters) else { return Vec::new(); };
-    if let Some(v) = data.resident { return v; }
-    copy_runs(f, &data.runs, g.cluster, data.size.min(16 << 20), image_len).unwrap_or_default()
+// A large volume can have a multi-hundred-MiB $Bitmap. Cache only a
+// referenced logical page, including at the end of a fragmented bitmap.
+fn assess_pages(bitmap: &mut (impl Read + Seek), size: u64, runs: &[ntfs::Run], clusters: u64) -> ntfs::Allocation {
+    const PAGE: u64 = 4096;
+    let mut page = [0; PAGE as usize];
+    let mut cached = None;
+    let mut valid = false;
+    let mut budget = 4096usize;
+    ntfs::assess_runs_with(runs, clusters, |byte| {
+        if byte >= size { return None; }
+        let base = byte - byte % PAGE;
+        if cached != Some(base) {
+            budget = budget.checked_sub(1)?;
+            cached = Some(base);
+            let n = (size - base).min(PAGE) as usize;
+            valid = read_at(bitmap, base, &mut page[..n]).is_ok();
+        }
+        valid.then_some(page[(byte - base) as usize])
+    })
+}
+
+fn ntfs_allocation(f: &mut (impl Read + Seek), mft: &[ntfs::Run], g: &ntfs::Geometry,
+                   clusters: u64, image_len: u64, runs: &[ntfs::Run]) -> io::Result<ntfs::Allocation> {
+    let rec = read_record(f, mft, g, 6)?;
+    if u16at(&rec, 22) & 3 != 1 || u64at(&rec, 32) != 0 { return Err(invalid()); }
+    let data = recover_ntfs_data(f, &rec, mft, g, clusters, image_len, 6)?;
+    if data.flags != 0 || data.initialized != data.size || data.start_vcn != 0 ||
+       data.runs.iter().any(|run| run.lcn.is_none()) {
+        return Err(invalid());
+    }
+    if let Some(bitmap) = data.resident {
+        return Ok(ntfs::assess_runs(&bitmap, runs, clusters));
+    }
+    let parts = ntfs_parts(0, &data, g.cluster, image_len)?;
+    let mut bitmap = extents_payload(f, parts)?;
+    Ok(assess_pages(&mut bitmap, data.size, runs, clusters))
 }
 
 fn extents_payload<R>(input: R, parts: Vec<(Option<u64>, u64)>) -> io::Result<crate::payload::Payload<R>> {
@@ -193,8 +224,9 @@ pub fn ntfs(file: BlockSource, origin: u64, volume_len: u64, record: u64) -> io:
     let integrity = if data.resident.is_some() {
         "resident"
     } else {
-        let bitmap = ntfs_bitmap(&mut vol, &runs, &g, clusters, volume_len);
-        ntfs::allocation_status(&ntfs::assess_runs(&bitmap, &data.runs, clusters))
+        let allocation = ntfs_allocation(&mut vol, &runs, &g, clusters, volume_len, &data.runs)
+            .unwrap_or(ntfs::Allocation::Unknown);
+        ntfs::allocation_status(&allocation)
     };
     let payload = if let Some(v) = data.resident.clone() {
         crate::payload::Payload::resident(v)
@@ -394,6 +426,27 @@ pub fn check(mut recovered: Recovered<BlockSource>, out: &mut impl Write) -> io:
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn checks_allocation_at_far_end_of_eight_tib_volume() {
+        // 2^31 4-KiB clusters. A small backing reader maps the final four
+        // bitmap bytes, so a mistaken read of the prefix would fail.
+        const CLUSTERS: u64 = 1 << 31;
+        const SIZE: u64 = CLUSTERS / 8;
+        let runs = [ntfs::Run { vcn: 0, lcn: Some(CLUSTERS - 9), clusters: 9 }];
+        for (bytes, want) in [
+            ([0,0,64,0], ntfs::Allocation::Free),
+            ([0,0,128,0], ntfs::Allocation::Allocated),
+            ([0,0,0,128], ntfs::Allocation::Allocated),
+        ] {
+            let mut bitmap = extents_payload(Cursor::new(bytes), vec![
+                (Some(90_000), SIZE - 4096), (None, 4092), (Some(0), 4)
+            ]).unwrap();
+            assert_eq!(assess_pages(&mut bitmap, SIZE, &runs, CLUSTERS), want);
+        }
+        let mut truncated = Cursor::new([0; 32]);
+        assert_eq!(assess_pages(&mut truncated, SIZE, &runs, CLUSTERS), ntfs::Allocation::Unknown);
+    }
 
     #[test]
     fn initialized_length_masks_stale_disk_bytes_and_rejects_gaps() {
