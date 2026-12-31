@@ -2,7 +2,13 @@
 #[derive(Debug,PartialEq,Eq)]
 pub struct Geometry{pub sector:u64,pub cluster:u64,pub mft:u64,pub record:u64}
 pub fn parse(b:&[u8],length:u64)->Option<Geometry>{
- if b.len()<512||&b[3..11]!=b"NTFS    "||b[510..512]!=[0x55,0xaa]{return None;}
+ if b.len()<512||b[510..512]!=[0x55,0xaa]{return None;}
+ parameters(b,length)
+}
+/// Geometry only. When there is no boot signature, the caller also has
+/// to validate the on-disk MFT before treating this as an NTFS volume.
+pub fn parameters(b:&[u8],length:u64)->Option<Geometry>{
+ if b.len()<512||&b[3..11]!=b"NTFS    "{return None;}
  let sector=u16::from_le_bytes([b[11],b[12]]) as u64;
  let spc=b[13] as u64;
  if !matches!(sector,512|1024|2048|4096)||!spc.is_power_of_two()||spc>128{return None;}

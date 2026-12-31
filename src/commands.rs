@@ -1,5 +1,5 @@
 use crate::source::BlockSource;
-use rainy_recover::{catalog, exfat, ext4, fat32, ntfs, partition, recovery};
+use rainy_recover::{catalog, exfat, ext4, fat32, partition, recovery};
 use std::{ffi::OsString, io::{self, Read, Write}};
 
 pub const HELP: &str = "rainy-recover IMAGE
@@ -252,7 +252,7 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
             vol.read_exact(&mut head)?;
             writeln!(out, "FAT32 {:?}", fat32::parse(&head, volume_len))?;
             writeln!(out, "exFAT {:?}", exfat::parse(&head, volume_len))?;
-            writeln!(out, "NTFS {:?}", ntfs::parse(&head, volume_len))?;
+            writeln!(out, "NTFS {:?}", super::fs_recover::ntfs_geometry(&mut vol, &head, volume_len))?;
             writeln!(out, "ext4 {:?}", ext4::parse(head.get(1024..).unwrap_or_default(), volume_len))
         }
         Action::Deleted(ext) => {

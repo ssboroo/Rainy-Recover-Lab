@@ -207,8 +207,31 @@ pub fn list(
     out.flush()
 }
 
-// A deleted entry is only a hint. Require an intact, bounded chain with
-// exact end-of-chain and agreement between all active mirrored tables.
+// Keep an independent page per FAT copy. Reading both mirrors four bytes
+// at a time would cause two long seeks for every cluster on physical media.
+struct FatPage {
+    first: Option<u64>,
+    buf: [u8; 4096],
+}
+impl FatPage {
+    fn new() -> Self { Self { first: None, buf: [0; 4096] } }
+    fn link(&mut self, file: &mut (impl Read+Seek), base: u64, size: u64, cluster: u64) -> io::Result<u64> {
+        let pos = cluster * 4;
+        if pos + 4 > size { return Err(invalid()); }
+        let start = pos - pos % 4096;
+        if self.first != Some(start) {
+            let n = (size - start).min(4096) as usize;
+            file.seek(SeekFrom::Start(base + start))?;
+            file.read_exact(&mut self.buf[..n])?;
+            self.first = Some(start);
+        }
+        let i = (pos - start) as usize;
+        Ok((u32::from_le_bytes(self.buf[i..i+4].try_into().unwrap()) & 0x0fff_ffff) as u64)
+    }
+}
+
+// The directory supplies a candidate size. The caller must also check
+// exact file boundaries and, for inferred PNG runs, all chunk CRCs.
 pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'static str,String)> {
     let mut boot=[0;512];
     file.rewind()?;
@@ -237,32 +260,74 @@ pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'stati
     let mut remaining=d.size;
     let mut at=d.first_cluster;
     let mut seen=HashSet::new();
-    let mut parts=Vec::new();
+    let mut parts: Vec<(u64,u64)> = Vec::new();
+    let mut pages = [FatPage::new(), FatPage::new()];
+    let mut count = 0;
     while remaining>0 {
-        if parts.len()>=1024 || at==g.root || at>=0x0fff_fff0 || !seen.insert(at){return Err(invalid());}
+        count += 1;
+        if count > 1_048_576 || at==g.root || at>=0x0fff_fff0 || (!inferred && !seen.insert(at)) {
+            return Err(invalid());
+        }
         let start=g.cluster_offset(at).ok_or_else(invalid)?;
         if (start..start+block).contains(&entry){return Err(invalid());}
         let n=remaining.min(block);
-        parts.push(format!("{start}:{n}"));
+        match parts.last_mut() {
+            Some((prev, length)) if *prev + *length == start => *length += n,
+            _ => {
+                if parts.len() >= 1024 { return Err(invalid()); }
+                parts.push((start, n));
+            }
+        }
         remaining-=n;
         let mut link=None;
         for i in first..last {
-            file.seek(SeekFrom::Start(g.fat_start+i*table+at*4))?;
-            let mut b=[0;4];file.read_exact(&mut b)?;
-            let next=u64::from(u32::from_le_bytes(b)&0x0fff_ffff);
+            let next = pages[i as usize].link(file, g.fat_start+i*table, table, at)?;
             if link.replace(next).is_some_and(|prev|prev!=next){return Err(invalid());}
         }
         let next = link.ok_or_else(invalid)?;
         // Only infer adjacent, free clusters for PNG. The caller verifies
         // the CRC of every chunk and the exact directory-entry length.
-        if parts.len() == 1 && next == 0 && remaining > 0 && kind == "PNG" {
+        if count == 1 && next == 0 && remaining > 0 && kind == "PNG" {
             inferred = true;
         }
         if inferred && next != 0 { return Err(invalid()); }
         at = if inferred && remaining > 0 { at.checked_add(1).ok_or_else(invalid)? } else { next };
     }
-    if parts.is_empty() || (at < 0x0fff_fff8 && !((parts.len() == 1 || inferred) && at == 0)) {
+    if parts.is_empty() || (at < 0x0fff_fff8 && !((count == 1 || inferred) && at == 0)) {
         return Err(invalid());
     }
-    Ok((kind,parts.join(",")))
+    let fields: Vec<_> = parts.into_iter().map(|(start,n)| format!("{start}:{n}")).collect();
+    Ok((kind, fields.join(",")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn contiguous_clusters_share_an_extent_but_not_an_end_marker() {
+        let size = 70_000*512;
+        let root = 1232*512;
+        let mut bytes = vec![0u8; root+512];
+        bytes[11..13].copy_from_slice(&512u16.to_le_bytes());
+        bytes[13]=1; bytes[14]=32; bytes[16]=2; bytes[44]=2;
+        bytes[32..36].copy_from_slice(&70000u32.to_le_bytes());
+        bytes[36..40].copy_from_slice(&600u32.to_le_bytes());
+        bytes[510..512].copy_from_slice(&[85,170]);
+        let len = 4096*512 + 7u32;
+        bytes[root..root+11].copy_from_slice(b"\xe5HOTO   PNG");
+        bytes[root+26]=4;
+        bytes[root+28..root+32].copy_from_slice(&len.to_le_bytes());
+        let mut image = io::Cursor::new(bytes);
+        let expected = format!("{}:{len}", root+2*512);
+        assert_eq!(chain(&mut image,size,root as u64).unwrap().1,expected);
+        // A disagreement on the final page of the second FAT must fail.
+        let last = 632*512 + (4+4096)*4;
+        image.get_mut()[last]=11;
+        assert!(chain(&mut image,size,root as u64).is_err());
+        image.get_mut()[last]=0;
+        // An existing chain that stops early is never inferred, even when
+        // its first two linked clusters were physically adjacent.
+        for fat in [32,632] { image.get_mut()[fat*512+4*4]=5; }
+        assert!(chain(&mut image,size,root as u64).is_err());
+    }
 }

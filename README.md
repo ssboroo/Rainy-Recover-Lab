@@ -1,7 +1,7 @@
 # Rainy Recover Lab
 Offline portable data recovery and SSD/NAND research platform.
 
-**Status:** Commercial portable Windows x64 desktop and Rust engine. Physical sources are opened strictly read-only. Independent hardware lab validation remains pending.
+**Status:** Windows x64 release candidate RC2 with a portable desktop and Rust engine. Physical sources are opened strictly read-only. Independent hardware lab validation remains pending.
 
 - Windows x64 portable folder; no installer, no machine-wide .NET runtime.
 - Read-only acquisition, filesystem recovery, carving, RAID and file repair.
@@ -11,6 +11,10 @@ Offline portable data recovery and SSD/NAND research platform.
 [Engineering master plan](docs/MASTER_PLAN.md) | [Safety policy](docs/SAFETY_POLICY.md) | [Acceptance tests](docs/ACCEPTANCE_TESTS.md) | [License](LICENSE)
 
 ## Windows desktop
+
+Extract the whole portable ZIP onto a healthy drive to try the **Туршиж үзэх** button. At build time, DiscUtils creates and deletes a PNG on a disposable in-memory FAT32 volume. Rainy-Sample.img is that volume after deletion. The desktop uses its normal search, check, and preview commands. Export still requires a separate physical drive. The expected SHA-256 is in START-MN.txt. DiscUtils is used only to author test images.
+
+NTFS quick search reads the MFT in bounded batches. If a media read fails, it isolates affected records, retains readable results and reports an incomplete scan. Allocation checks read only the relevant pages of the volume bitmap. A free cluster is not proof that the original contents survived.
 
 [Windows build and user guide in Mongolian](WINDOWS-MN.md)
 
@@ -23,7 +27,7 @@ Download the **RainyRecoverLab-win-x64-portable** artifact (`RainyRecoverLab-Por
 5. Desktop JSON v2 stores scan metadata including original names, parent paths and filesystem identifiers. Select the same source before loading. Path and length checks cannot distinguish substituted media with identical metadata. Legacy v1 signature sessions require a matching source path. Reopening results does not resume an interrupted scan.
 6. **Зогсоох** ends the worker. Interrupted copies may leave `.partial` files. The session log is transient.
 
-Light and dark themes apply to the current session. JPEG/PNG previews use a bounded child process with a 6-second timeout, a 16 MiB input window and a 24 MP pixel limit.
+Light and dark themes apply to the current session. JPEG, PNG, GIF and BMP previews decode up to 4 MiB in a child process with a 6-second timeout and a 24 MP pixel limit. The engine reads the logical payload for filesystem records and reassembled fragments.
 
 The preview process can inherit the application’s privileges. It is not a sandbox. The file inspector checks structure. `--repair-preview` reports a repair candidate; `--repair-export` writes a repaired copy only to `CHECK` or a separate Windows destination. No universal format support, RAID reconstruction or NAND access is included.
 
@@ -56,6 +60,8 @@ Use authorized media only. `IMAGE` may be a regular `.img`/`.raw`/`.dd` file or 
 - `rainy-recover --diagnose zip FILE` reports verified stored entries and Office classification hints.
 - `rainy-recover --repair-export jpeg|png|zip|docx|xlsx|pptx|pdf|sqlite|mp4 FILE CHECK` repairs a copy and prints SHA-256 plus diagnostics. Source bytes stay unchanged.
 
+For FAT32, use `--fat-chain ENTRY_OFFSET CHECK volume.img` to validate or `PREVIEW` to inspect the file. All active FAT copies must agree. For a multi-cluster PNG with a cleared chain, the engine checks adjacent free clusters, exact size and every chunk CRC. Recovery allows up to 1,048,576 clusters and 1,024 distinct extents.
+
 FAT32 input must start at the boot sector or a selected partition window. Long names are recovered from LFN entries when the checksum or deleted sequence still matches. The deleted first short-name byte is displayed as ? when no long name survives. Offsets point to directory entries, not file data. Neither extensions nor clusters guarantee surviving content. Deleted folders are followed from surviving first clusters; orphan directory clusters are labeled `orphan/<cluster>/`. Output may be partial on nonzero exit (invalid chain, read failure or limits of 32 levels, 8192 directories, 65536 clusters, 64 MiB directory data or 100000 results). Never use displayed names as output paths.
 
 This repository is commercial proprietary software. See [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
@@ -65,9 +71,9 @@ This repository is commercial proprietary software. See [LICENSE](LICENSE) and [
 Run `rainy-recover --deleted volume.img` or `rainy-recover --deleted jpg volume.img`.
 The optional filter is a case-insensitive ASCII extension without a dot. Output is TSV with filesystem, extension, parent path, deleted filename and MFT record number (NTFS) or first cluster (exFAT). A parent path is current directory evidence, not a guarantee of the historical path. A question mark means unresolved. Names are display data only.
 
-Recover surviving deleted content with `rainy-recover --ntfs-recover RECORD CHECK volume.img`, `rainy-recover --exfat-recover FIRST_CLUSTER CHECK volume.img` or `rainy-recover --ext4-recover INODE CHECK volume.img`. CHECK reports original names, size and integrity (`resident`, `free`, `allocated`, `unknown` or `partial`). `allocated` means those clusters are marked in use again and may have been overwritten. On Windows x64, replace CHECK with a destination drive such as `E:` to publish through the separate-disk export path with read-back verification. Incomplete chains are not exported.
+Recover surviving deleted content with `rainy-recover --ntfs-recover RECORD CHECK volume.img`, `rainy-recover --exfat-recover FIRST_CLUSTER CHECK volume.img` or `rainy-recover --ext4-recover INODE CHECK volume.img`. Use `PREVIEW` instead of `CHECK` for a JSON preview of the logical stream. CHECK reports original names, size and integrity (`resident`, `free`, `allocated`, `unknown` or `partial`). `allocated` means those clusters are marked in use again and may have been overwritten. On Windows x64, replace CHECK with a destination drive such as `E:` to publish through the separate-disk export path with read-back verification. Incomplete chains are not exported.
 
-- NTFS follows non-sparse MFT runs, up to 512 MiB and 65,536 retained names/directories. Fixups are checked. Parent `$FILE_NAME` references rebuild nested paths, including deleted directories. Missing or reused ancestors are labeled `orphan/<record>/`. Deleted unnamed `$DATA` may be resident, non-resident or described by `$ATTRIBUTE_LIST` extension records. Compressed or encrypted streams are rejected. `--ntfs-journal` reads `$UsnJrnl:$J` USN_RECORD_V2/V3 deletion and rename history when that stream is present.
+- NTFS follows non-sparse MFT runs in batches up to 128 KiB. Record fixups are checked. The directory cache is limited to 48 MiB and the pending name buffer to 8 MiB. A damaged primary record can be read from the MFT mirror when available. Parent `$FILE_NAME` references rebuild nested paths, including deleted directories. Missing or reused ancestors are labeled `orphan/<record>/`. Deleted unnamed `$DATA` may be resident, non-resident or described by `$ATTRIBUTE_LIST` extension records. Compressed or encrypted streams are rejected. `--ntfs-journal` reads `$UsnJrnl:$J` USN_RECORD_V2/V3 deletion and rename history when that stream is present.
 - exFAT follows active FAT links and contiguous directories, including deleted folders, validating entry-set checksums. Deleted files recover original names and both `NoFatChain` contiguous runs and FAT-chained allocations. Limits include 64 MiB of directory reads, 32 MiB per directory and 32 levels.
 - ext4 listing walks group descriptors, inode tables, extent trees or classic direct/indirect maps, directory slack names and block bitmaps. Allocation is reported as `free`, `allocated`, `partial` or `unknown`.
 - Readers accept a volume at byte zero or a selected partition window. Invalid records may be skipped. A nonzero exit means output may be partial. The TSV budget is 32 MiB.

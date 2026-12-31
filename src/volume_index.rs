@@ -47,7 +47,7 @@ pub fn list(f: &mut (impl Read + Seek), size: u64, filter: Option<&str>, out: &m
     read_at(f, 0, &mut boot)?;
     let mut rows = Rows { out, ext: filter, budget: 32 << 20 };
     writeln!(rows.out, "filesystem\textension\tparent_path\tdeleted_name\trecord_or_cluster")?;
-    if let Some(g) = ntfs::parse(&boot, size) {
+    if let Some(g) = crate::fs_recover::ntfs_geometry(f, &boot, size) {
         scan_ntfs(f, &boot, g, &mut rows)?;
     } else if let Some(g) = exfat::parse(&boot, size) {
         scan_exfat(f, &boot, g, &mut rows)?;
@@ -347,6 +347,20 @@ mod tests {
         };
         a[used..used+4].fill(255);
         b[24]=(60+used) as u8;
+    }
+
+    #[test]
+    fn empty_boot_trailer_needs_verified_mft() {
+        let mut img = vec![0u8;16*512];
+        img[3..11].copy_from_slice(b"NTFS    ");
+        img[12]=2; img[13]=1; img[40]=16; img[48]=2; img[64]=1;
+        assert!(scan(&img,None).is_err());
+        record(&mut img[2*512..],1,"",0);
+        record(&mut img[12*512..],0,"photo.png",5);
+        assert!(ntfs::parse(&img, img.len() as u64).is_none());
+        assert!(scan(&img,None).unwrap().contains("photo.png"));
+        img[2*512+510]=0;
+        assert!(scan(&img,None).is_err());
     }
 
     #[test]

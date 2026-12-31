@@ -80,7 +80,7 @@ pub fn list(file: BlockSource, origin: u64, volume_len: u64, out: &mut impl Writ
     let mut vol = Window::new(file, origin, volume_len)?;
     let mut boot = [0u8; 512];
     read_at(&mut vol, 0, &mut boot)?;
-    let g = ntfs::parse(&boot, volume_len).ok_or_else(invalid)?;
+    let g = crate::fs_recover::ntfs_geometry(&mut vol, &boot, volume_len).ok_or_else(invalid)?;
     let clusters = u64at(&boot, 40) * g.sector / g.cluster;
     let mut raw = vec![0; g.record as usize];
     read_at(&mut vol, g.mft, &mut raw)?;

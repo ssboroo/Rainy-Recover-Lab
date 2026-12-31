@@ -696,7 +696,7 @@
               <StackPanel>
                 <TextBlock Text="Програмын тухай" Style="{StaticResource Heading}"/>
                 <TextBlock Text="RAINY STUDIO" FontWeight="Bold" Margin="0,0,0,6"/>
-                <TextBlock Style="{StaticResource Body}" Text="Rainy Studio · Арилжааны хувилбар · Зөөврийн багц" Margin="0,0,0,12"/>
+                <TextBlock Style="{StaticResource Body}" Text="Rainy Studio · RC2 · Windows x64 · Зөөврийн багц" Margin="0,0,0,12"/>
                 <TextBlock Style="{StaticResource Caption}" Text="Офлайн ажиллана. Мэдээлэл цуглуулахгүй. Зөвхөн унших горим — эх дискэд өөрчлөлт оруулахгүй."/>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" Text="Copyright (c) 2026 Rainy Studio. All rights reserved."/>
                 <TextBlock x:Name="Guide" Style="{StaticResource Caption}" Margin="0,12,0,0"/>

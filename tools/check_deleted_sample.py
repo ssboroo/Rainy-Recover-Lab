@@ -51,7 +51,23 @@ with tempfile.TemporaryDirectory() as folder:
 # its result through the shipping verifier and preview paths, then compare.
 ntfs = Path(sys.argv[3]).resolve()
 before = hashlib.sha256(ntfs.read_bytes()).digest()
-assert "NTFS Some" in run("--geometry", src=ntfs)
+with ntfs.open("rb") as stream:
+    bpb = stream.read(512)
+    sector, spc = struct.unpack_from("<HB", bpb, 11)
+    sectors, mft = struct.unpack_from("<QQ", bpb, 40)
+    stream.seek(mft * spc * sector)
+    first = stream.read(1024)
+    print("Rainy sample - NTFS parameters", bpb[3:11], sector, spc, sectors, mft,
+          bpb[64], bpb[510:512].hex(), first[:8].hex(), first[20:32].hex())
+    if first.startswith(b"FILE"):
+        attr = int.from_bytes(first[20:22], "little")
+        while 0 < attr < len(first)-16:
+            kind, n = struct.unpack_from("<II", first, attr)
+            if n == 0 or kind == 0xffffffff:
+                break
+            if kind == 128:
+                print("Rainy sample - system table mapping", first[attr:attr+min(80, n)].hex())
+            attr += n
 hits = [line.split("\t") for line in run("--scan-resilient", "512", src=ntfs).splitlines()
         if line.startswith("found\t") and line.endswith("\tPNG")]
 assert len(hits) == 1, hits[:3]
@@ -62,6 +78,8 @@ view = subprocess.run([engine, "--preview", ntfs, "--offset", offset,
                        "--length", verified[-1], "--json"], timeout=30, capture_output=True, check=True)
 assert base64.b64decode(json.loads(view.stdout)["image_base64"], validate=True) == original
 print("Rainy sample - NTFS deep scan and exact PNG readback", len(original), "bytes")
+geometry = run("--geometry", src=ntfs)
+assert "NTFS Some" in geometry, geometry
 deleted = run("--deleted", src=ntfs)
 record_ids = [row.split("\t")[-1] for row in deleted.splitlines() if "\tБороо.png\t" in row]
 print("Rainy sample - NTFS named records after driver deletion", len(record_ids))
@@ -69,4 +87,3 @@ if record_ids:
     entry = json.loads(run("--ntfs-recover", record_ids[0], "PREVIEW", src=ntfs))
     assert base64.b64decode(entry["image_base64"], validate=True) == original
 assert before == hashlib.sha256(ntfs.read_bytes()).digest()
-

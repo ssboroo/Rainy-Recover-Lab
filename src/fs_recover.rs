@@ -57,6 +57,17 @@ fn mapping(record: &[u8], clusters: u64, g: &ntfs::Geometry) -> Option<(Vec<ntfs
     None
 }
 
+// Some data volumes have an empty boot trailer. Never trust a volume
+// label alone: require a fixup-validated system record and its MFT run map.
+pub(crate) fn ntfs_geometry(f: &mut (impl Read + Seek), boot: &[u8], size: u64) -> Option<ntfs::Geometry> {
+    if let Some(g) = ntfs::parse(boot, size) { return Some(g); }
+    if boot.get(510..512)? != [0, 0] { return None; }
+    let g = ntfs::parameters(boot, size)?;
+    if g.mft == 0 { return None; }
+    mft_map(f, boot, &g).ok()?;
+    Some(g)
+}
+
 // Both listing and recovery must use the same validated MFT. Only consult
 // the mirrored system record if the primary cannot be read or fixed up.
 pub(crate) fn mft_map(
@@ -212,7 +223,7 @@ pub fn ntfs(file: BlockSource, origin: u64, volume_len: u64, record: u64) -> io:
     let mut vol = Window::new(file.try_clone()?, origin, volume_len)?;
     let mut boot = [0u8; 512];
     read_at(&mut vol, 0, &mut boot)?;
-    let g = ntfs::parse(&boot, volume_len).ok_or_else(invalid)?;
+    let g = ntfs_geometry(&mut vol, &boot, volume_len).ok_or_else(invalid)?;
     let clusters = u64at(&boot, 40) * g.sector / g.cluster;
     let (runs, bytes) = mft_map(&mut vol, &boot, &g)?;
     if record >= bytes / g.record { return Err(invalid()); }
