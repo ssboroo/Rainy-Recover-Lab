@@ -7,7 +7,7 @@ pub const HELP: &str = "rainy-recover IMAGE
   --disk-info NUMBER (Windows metadata only)
   --image-disk SOURCE DEST_IMAGE [--mapfile PATH] [--sector 512|4096]
   --scan-resilient 512|4096 IMAGE
-  --fat-chain ENTRY_OFFSET CHECK|DRIVE VOLUME_IMAGE\n  --fragments KIND OFFSET:LENGTH,OFFSET:LENGTH CHECK|DRIVE IMAGE\n  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
+  --fat-chain ENTRY_OFFSET CHECK|PREVIEW|DRIVE VOLUME_IMAGE\n  --fragments KIND OFFSET:LENGTH,OFFSET:LENGTH CHECK|PREVIEW|DRIVE IMAGE\n  --export-batch DRIVE IMAGE (stdin: KIND OFFSET per line)
   --scan-large IMAGE
   --scan-range START LENGTH IMAGE
   --resume TOKEN IMAGE
@@ -17,10 +17,10 @@ pub const HELP: &str = "rainy-recover IMAGE
   --deleted [EXT] NTFS_OR_EXFAT_VOLUME_IMAGE
   --fat32-deleted VOLUME_IMAGE
   --fat32-deleted EXT VOLUME_IMAGE
-  --ntfs-recover RECORD CHECK|DRIVE VOLUME_IMAGE
-  --exfat-recover FIRST_CLUSTER CHECK|DRIVE VOLUME_IMAGE
+  --ntfs-recover RECORD CHECK|PREVIEW|DRIVE VOLUME_IMAGE
+  --exfat-recover FIRST_CLUSTER CHECK|PREVIEW|DRIVE VOLUME_IMAGE
   --ext4-deleted [EXT] VOLUME_IMAGE
-  --ext4-recover INODE CHECK|DRIVE VOLUME_IMAGE
+  --ext4-recover INODE CHECK|PREVIEW|DRIVE VOLUME_IMAGE
   --ntfs-journal VOLUME_IMAGE
   --export KIND OFFSET DEST_DRIVE IMAGE (Windows x64, e.g. E:)
   --verify KIND OFFSET IMAGE
@@ -81,13 +81,13 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
         },
         [cmd,entry,d] if cmd=="--fat-chain"=>{
             let d=d.to_str().ok_or_else(usage)?;
-            if !drive_ok(d) { return Err(usage()); }
+            if !drive_ok(d) && d != "PREVIEW" { return Err(usage()); }
             Action::FatChain(entry.to_str().and_then(|s|s.parse().ok()).ok_or_else(usage)?,d)
         }
         [cmd,k,m,d] if cmd=="--fragments" => {
             let k=k.to_str().ok_or_else(usage)?;
             let d=d.to_str().ok_or_else(usage)?;
-            if !super::exportable(k) || !drive_ok(d) {
+            if !super::exportable(k) || (!drive_ok(d) && d != "PREVIEW") {
                 return Err(usage());
             }
             Action::Fragments(k,m.to_str().ok_or_else(usage)?,d)
@@ -133,7 +133,7 @@ pub fn parse(args: &[OsString]) -> io::Result<Option<Action<'_>>> {
         }
         [cmd, id, d] if cmd == "--ntfs-recover" || cmd == "--exfat-recover" || cmd == "--ext4-recover" => {
             let d = d.to_str().ok_or_else(usage)?;
-            if !drive_ok(d) { return Err(usage()); }
+            if !drive_ok(d) && d != "PREVIEW" { return Err(usage()); }
             let n = id.to_str().and_then(|s| s.parse().ok()).ok_or_else(usage)?;
             if cmd == "--ntfs-recover" { Action::NtfsRecover(n, d) }
             else if cmd == "--exfat-recover" { Action::ExfatRecover(n, d) }
@@ -292,8 +292,15 @@ pub fn run(action: Action<'_>, mut file: BlockSource, image_size: u64, origin: u
     }
 }
 
-fn recover_file(recovered: super::fs_recover::Recovered<BlockSource>, file: BlockSource, drive: &str, out: &mut impl Write) -> io::Result<()> {
+fn recover_file(mut recovered: super::fs_recover::Recovered<BlockSource>, file: BlockSource, drive: &str, out: &mut impl Write) -> io::Result<()> {
             if drive == "CHECK" { return super::fs_recover::check(recovered, out); }
+            if drive == "PREVIEW" {
+                if !recovered.complete || matches!(recovered.integrity, "allocated" | "partial") {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "content incomplete or reallocated"));
+                }
+                return writeln!(out, "{}", rainy_recover::preview::json_preview(
+                    &mut recovered.payload, recovered.size, 0, recovered.size)?);
+            }
             #[cfg(all(windows,target_pointer_width="64"))]
             return super::export::recovered(file, recovered, drive, out);
             #[cfg(not(all(windows,target_pointer_width="64")))]
@@ -314,6 +321,9 @@ fn check_or_export_parts(
     let n = super::export::candidate(&mut chain, kind, 0)?;
     if n != chain.len {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "fragment length mismatch"));
+    }
+    if drive == "PREVIEW" {
+        return writeln!(out, "{}", rainy_recover::preview::json_preview(&mut chain, n, 0, n)?);
     }
     if drive == "CHECK" {
         return writeln!(out, "assembled\t{kind}\t{n}");

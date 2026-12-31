@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Fixture author only. The distributed app and the Rust engine do not load DiscUtils. -->
+    <PackageReference Include="DiscUtils.Fat" Version="0.16.13" />
+  </ItemGroup>
+</Project>

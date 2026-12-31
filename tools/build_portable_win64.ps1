@@ -46,6 +46,12 @@ Copy-Item THIRD-PARTY-NOTICES.txt $Output
 Copy-Item README-PORTABLE.txt $Output
 Copy-Item desktop/START-MN.txt $Output
 
+$sample = Join-Path $Output 'Rainy-Sample.img'
+dotnet run --project tools/DeletedSample/DeletedSample.csproj -c Release -- (Resolve-Path 'desktop/Assets/RainDisk.ico').Path ([IO.Path]::GetFullPath($sample))
+if ($LASTEXITCODE -ne 0) { throw 'Could not generate the deleted-file sample' }
+python tools/check_deleted_sample.py $engineSrc $sample
+if ($LASTEXITCODE -ne 0) { throw 'Deleted file verification failed' }
+
 python tools/binary_acceptance.py $engineSrc > (Join-Path $Output 'ACCEPTANCE.json')
 if ($LASTEXITCODE -ne 0) { throw 'Binary acceptance failed' }
 
@@ -63,7 +69,7 @@ Get-ChildItem $Output -File -Recurse |
 
 $zip = 'RainyRecoverLab-win-x64-portable.zip'
 if (Test-Path $zip) { Remove-Item $zip -Force }
-$files = @('RainyRecoverLab-Portable.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'START-MN.txt')
+$files = @('RainyRecoverLab-Portable.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'START-MN.txt', 'Rainy-Sample.img')
 $zipStage = Join-Path $env:TEMP ('rainy-zip-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $zipStage | Out-Null
 try {

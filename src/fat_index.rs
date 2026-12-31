@@ -233,6 +233,7 @@ pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'stati
     let last=if flags&128!=0 {first+1} else {copies};
     let table=u32::from_le_bytes(boot[36..40].try_into().unwrap()) as u64*g.sector;
     let block=g.sector*g.cluster_sectors;
+    let mut inferred = false;
     let mut remaining=d.size;
     let mut at=d.first_cluster;
     let mut seen=HashSet::new();
@@ -251,11 +252,16 @@ pub fn chain(file:&mut (impl Read+Seek),size:u64,entry:u64)->io::Result<(&'stati
             let next=u64::from(u32::from_le_bytes(b)&0x0fff_ffff);
             if link.replace(next).is_some_and(|prev|prev!=next){return Err(invalid());}
         }
-        at=link.ok_or_else(invalid)?;
+        let next = link.ok_or_else(invalid)?;
+        // Only infer adjacent, free clusters for PNG. The caller verifies
+        // the CRC of every chunk and the exact directory-entry length.
+        if parts.len() == 1 && next == 0 && remaining > 0 && kind == "PNG" {
+            inferred = true;
+        }
+        if inferred && next != 0 { return Err(invalid()); }
+        at = if inferred && remaining > 0 { at.checked_add(1).ok_or_else(invalid)? } else { next };
     }
-    // Deletion can clear both FAT copies. Only a single cluster has
-    // unambiguous placement in that case. Never guess the next cluster.
-    if parts.is_empty() || (at < 0x0fff_fff8 && !(parts.len() == 1 && at == 0)) {
+    if parts.is_empty() || (at < 0x0fff_fff8 && !((parts.len() == 1 || inferred) && at == 0)) {
         return Err(invalid());
     }
     Ok((kind,parts.join(",")))
